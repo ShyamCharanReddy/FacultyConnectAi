@@ -14,26 +14,62 @@ if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
 val geminiApiKey: String = localProperties.getProperty("GEMINI_API_KEY") ?: ""
+val supabaseUrl: String = (localProperties.getProperty("SUPABASE_URL") ?: "")
+    .trim()
+    .trimEnd('/')
+    .removeSuffix("/rest/v1")
+    .trimEnd('/')
+val supabaseAnonKey: String = (localProperties.getProperty("SUPABASE_ANON_KEY") ?: "").trim()
+
+fun readConfigValue(key: String): String =
+    (localProperties.getProperty(key) ?: System.getenv(key) ?: "").trim()
+
+val releaseStoreFilePath = readConfigValue("RELEASE_STORE_FILE")
+val releaseStorePassword = readConfigValue("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = readConfigValue("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = readConfigValue("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFilePath.isNotBlank() &&
+    file(releaseStoreFilePath).exists() &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
 
 android {
     namespace = "com.facultyconnect.ai"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.facultyconnect.ai"
         minSdk = 34
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -53,6 +89,7 @@ android {
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
@@ -86,6 +123,7 @@ dependencies {
     implementation(libs.generativeai)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

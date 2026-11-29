@@ -5,5 +5,6 @@ data class LectureChunk(
     val courseCode: String,
     val lectureTitle: String,
     val content: String,
-    val embedding: List<Float> = emptyList()
+    val embedding: List<Float> = emptyList(),
+    val materialId: String? = null
 )

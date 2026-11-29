@@ -18,8 +18,13 @@ build/
 app/build/
 .gradle/
 
-# Local configuration file (contains SDK path and secrets like GEMINI_API_KEY)
+# Local configuration & secrets (contains SDK path, API keys, and signing keys)
 local.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+google-services.json
 
 # Log Files
 *.log

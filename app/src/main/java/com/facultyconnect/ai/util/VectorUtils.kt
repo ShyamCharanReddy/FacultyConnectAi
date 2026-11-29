@@ -41,6 +41,19 @@ object VectorUtils {
     }
 
     /**
+     * Computes the dot product of two equal-length List<Float> vectors.
+     * For L2-normalized vectors, dotProduct equals cosine similarity.
+     */
+    fun dotProduct(vectorA: List<Float>, vectorB: List<Float>): Float {
+        if (vectorA.size != vectorB.size || vectorA.isEmpty()) return 0.0f
+        var sum = 0.0f
+        for (i in vectorA.indices) {
+            sum += vectorA[i] * vectorB[i]
+        }
+        return sum
+    }
+
+    /**
      * Normalizes a float vector to unit length (L2 norm).
      */
     fun normalize(vector: FloatArray): FloatArray {
@@ -51,6 +64,20 @@ object VectorUtils {
         val length = sqrt(norm.toDouble()).toFloat()
         if (length == 0.0f) return vector
         return FloatArray(vector.size) { i -> vector[i] / length }
+    }
+
+    /**
+     * Normalizes a List<Float> vector to unit length (L2 norm).
+     */
+    fun normalize(vector: List<Float>): List<Float> {
+        if (vector.isEmpty()) return vector
+        var norm = 0.0f
+        for (v in vector) {
+            norm += v * v
+        }
+        val length = sqrt(norm.toDouble()).toFloat()
+        if (length == 0.0f) return vector
+        return vector.map { it / length }
     }
 
     /**
