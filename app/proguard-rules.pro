@@ -39,3 +39,11 @@
 # Domain models & Coroutines
 -keepclassmembers class kotlinx.coroutines.internal.** { *; }
 -dontwarn kotlinx.coroutines.**
+
+# WorkManager + HiltWorker
+-keepclassmembers class * extends androidx.work.ListenableWorker {
+    public <init>(...);
+}
+-keepclassmembers class * extends androidx.work.CoroutineWorker {
+    public <init>(...);
+}

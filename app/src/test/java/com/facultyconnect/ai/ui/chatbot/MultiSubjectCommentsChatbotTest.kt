@@ -351,8 +351,14 @@ class MultiSubjectCommentsChatbotTest {
     private class FakeAuthRepo(private val user: User) : AuthRepository {
         override val currentUserIdFlow: Flow<String?> = flowOf(user.id)
         override val currentUserFlow: Flow<User?> = flowOf(user)
-        override suspend fun register(fullName: String, email: String, password: String, role: UserRole, departmentOrCourse: String): Result<User> =
-            Result.success(user)
+        override suspend fun register(
+            fullName: String,
+            email: String,
+            password: String,
+            role: UserRole,
+            departmentOrCourse: String,
+            facultyInviteCode: String
+        ): Result<User> = Result.success(user)
         override suspend fun login(email: String, password: String): Result<User> = Result.success(user)
         override suspend fun sendPasswordReset(email: String): Result<Unit> = Result.success(Unit)
         override suspend fun logout() = Unit

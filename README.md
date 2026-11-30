@@ -61,12 +61,28 @@ RELEASE_KEY_PASSWORD=
 
 Leave `GEMINI_API_KEY`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY` blank to run fully offline using on-device embeddings and Room persistence.
 
-### 2. Supabase Database & Storage Setup (Optional)
+### 2. Supabase Database, Auth & Storage Setup (Optional)
 1. Create a free Supabase project.
 2. Open **SQL Editor** in the Supabase Dashboard, paste [supabase_schema.sql](supabase_schema.sql), and run it.
-   - Option A (default active policies) enables immediate Classroom Sync using `SUPABASE_ANON_KEY` while keeping `public.users` locked down.
-   - Option B (commented template) shows strict `auth.uid()` / faculty JWT claim policies for multi-tenant Supabase Auth deployments.
+   - Option B RLS policies are active by default (`public.users` scoped to `auth.uid()::text = id`; faculty writes enforced via JWT role claims; `verify_faculty_invite` RPC validates faculty sign-up codes).
+   - Under **Authentication -> Providers -> Email**, disable **Confirm email** during demos if you want instant sign-up without inbox confirmation.
 3. Copy your `https://<project>.supabase.co` URL and Publishable/Anon key into `local.properties`.
+
+### 3. Deploy the Server-Side Gemini Edge Proxy (Recommended for Production)
+Keep `GEMINI_API_KEY` strictly on Supabase servers instead of bundling it inside the Android APK:
+
+```bash
+# 1. Link your Supabase project (one-time)
+supabase link --project-ref <your-project-ref>
+
+# 2. Store GEMINI_API_KEY securely as a Supabase Edge secret
+supabase secrets set GEMINI_API_KEY=<your-gemini-api-key>
+
+# 3. Deploy the authenticated + rate-limited proxy function
+supabase functions deploy gemini-proxy
+```
+
+Once deployed, authenticated clients automatically route `generateContent` and `embedContent` requests through `${SUPABASE_URL}/functions/v1/gemini-proxy` using the user's Supabase JWT (with direct `GEMINI_API_KEY` fallback only if the Edge Function is not deployed yet).
 
 ### 3. Build & Verification Commands
 

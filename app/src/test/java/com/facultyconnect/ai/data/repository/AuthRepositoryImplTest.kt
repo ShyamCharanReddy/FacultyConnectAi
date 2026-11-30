@@ -19,6 +19,7 @@ import com.facultyconnect.ai.data.remote.dto.SupabaseSignUpRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseStudyMaterialDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseSubjectDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseUserMetadataDto
+import com.facultyconnect.ai.data.remote.dto.SupabaseVerifyInviteRequest
 import com.facultyconnect.ai.domain.model.UserRole
 import com.facultyconnect.ai.domain.repository.EmailConfirmationPendingException
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
@@ -93,7 +94,8 @@ class AuthRepositoryImplTest {
             fullName = "Another Student",
             email = "  STUDENT@facultyconnect.edu ",
             password = "Password@99",
-            role = UserRole.FACULTY
+            role = UserRole.FACULTY,
+            facultyInviteCode = "FACULTY-2026"
         )
         assertTrue(duplicate.isFailure)
         assertTrue(duplicate.exceptionOrNull()?.message?.contains("already exists") == true)
@@ -110,7 +112,8 @@ class AuthRepositoryImplTest {
             fullName = "Prof. Sharma",
             email = "sharma@facultyconnect.edu",
             password = "Faculty@123",
-            role = UserRole.FACULTY
+            role = UserRole.FACULTY,
+            facultyInviteCode = "FACULTY-2026"
         ).getOrThrow()
         repo.logout()
         assertNull(sessionPrefs.currentUserIdFlow.first())
@@ -175,7 +178,8 @@ class AuthRepositoryImplTest {
             supabaseRestApi = fakeRestApi,
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
-            supabaseAnonKey = "sb_publishable_demo"
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = "FACULTY-2026"
         )
 
         val registered = repo.register(
@@ -183,7 +187,8 @@ class AuthRepositoryImplTest {
             email = "rao@university.edu",
             password = "StrongPass@1",
             role = UserRole.FACULTY,
-            departmentOrCourse = "CS202"
+            departmentOrCourse = "CS202",
+            facultyInviteCode = "FACULTY-2026"
         ).getOrThrow()
 
         assertEquals("supa-uid-1", registered.id)
@@ -218,7 +223,8 @@ class AuthRepositoryImplTest {
             supabaseRestApi = StubSupabaseRestApi(),
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
-            supabaseAnonKey = "sb_publishable_demo"
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = "FACULTY-2026"
         )
 
         val result = repo.register(
@@ -246,12 +252,70 @@ class AuthRepositoryImplTest {
             supabaseRestApi = StubSupabaseRestApi(),
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
-            supabaseAnonKey = "sb_publishable_demo"
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = "FACULTY-2026"
         )
 
         val res = repo.sendPasswordReset("student@university.edu")
         assertTrue(res.isSuccess)
         assertEquals("student@university.edu", fakeAuthApi.lastRecoverEmail)
+    }
+
+    @Test
+    fun `register rejects FACULTY without valid invite code or faculty email domain while permitting STUDENT`() = runTest {
+        val fakeRestApi = StubSupabaseRestApi(acceptedInviteCodes = setOf("DEPT-2026"))
+        val repo = AuthRepositoryImpl(
+            userDao = FakeUserDao(),
+            sessionPreferences = FakeSessionPreferences(),
+            seedSynchronizer = noOpSync,
+            supabaseAuthApi = FakeSupabaseAuthApi(),
+            supabaseRestApi = fakeRestApi,
+            supabaseSyncRepository = NoOpSupabaseSyncRepository,
+            supabaseUrl = "https://demo.supabase.co",
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = ""
+        )
+
+        val blocked = repo.register(
+            fullName = "Unauthorized User",
+            email = "intruder@gmail.com",
+            password = "StrongPass@1",
+            role = UserRole.FACULTY,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = "WRONG-CODE"
+        )
+        assertTrue(blocked.isFailure)
+        assertTrue(blocked.exceptionOrNull()?.message?.contains("Invite Code") == true)
+
+        val studentAllowed = repo.register(
+            fullName = "Genuine Student",
+            email = "student@gmail.com",
+            password = "StrongPass@1",
+            role = UserRole.STUDENT,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = ""
+        )
+        assertTrue(studentAllowed.isSuccess)
+
+        val facultyViaRpc = repo.register(
+            fullName = "Verified Professor",
+            email = "prof@external.org",
+            password = "StrongPass@1",
+            role = UserRole.FACULTY,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = "DEPT-2026"
+        )
+        assertTrue(facultyViaRpc.isSuccess)
+
+        val facultyViaDomain = repo.register(
+            fullName = "Dept Faculty",
+            email = "alan@faculty.university.edu",
+            password = "StrongPass@1",
+            role = UserRole.FACULTY,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = ""
+        )
+        assertTrue(facultyViaDomain.isSuccess)
     }
 
     private class FakeUserDao : UserDao {
@@ -380,11 +444,18 @@ class AuthRepositoryImplTest {
         }
     }
 
-    private class StubSupabaseRestApi : SupabaseRestApi {
+    private class StubSupabaseRestApi(
+        private val acceptedInviteCodes: Set<String> = setOf("FACULTY-2026")
+    ) : SupabaseRestApi {
         override suspend fun fetchPublicUser(apiKey: String, auth: String, idFilter: String, select: String) =
             emptyList<SupabasePublicUserProfileDto>()
         override suspend fun upsertPublicUser(apiKey: String, auth: String, items: List<SupabasePublicUserProfileDto>) =
             Response.success(Unit)
+        override suspend fun verifyFacultyInvite(
+            apiKey: String,
+            auth: String,
+            request: SupabaseVerifyInviteRequest
+        ): Response<Boolean> = Response.success(request.inviteCode.trim() in acceptedInviteCodes)
         override suspend fun fetchSubjects(apiKey: String, auth: String, select: String) = emptyList<SupabaseSubjectDto>()
         override suspend fun upsertSubjects(apiKey: String, auth: String, items: List<SupabaseSubjectDto>) = Response.success(Unit)
         override suspend fun deleteSubject(apiKey: String, auth: String, codeFilter: String) = Response.success(Unit)

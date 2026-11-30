@@ -2,10 +2,12 @@ package com.facultyconnect.ai.ui.student
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.facultyconnect.ai.data.local.UserPreferencesManager
 import com.facultyconnect.ai.domain.model.FolderCategory
 import com.facultyconnect.ai.domain.model.StudyMaterial
 import com.facultyconnect.ai.domain.model.Subject
 import com.facultyconnect.ai.domain.model.UnitQuizGenerationResult
+import com.facultyconnect.ai.domain.model.UnitQuizMode
 import com.facultyconnect.ai.domain.repository.AuthRepository
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
 import com.facultyconnect.ai.domain.repository.StudyMaterialRepository
@@ -30,7 +32,8 @@ data class StudentMaterialsData(
     val selectedFolder: FolderCategory?,
     val searchQuery: String,
     val folderCounts: Map<FolderCategory, Int>,
-    val visibleMaterials: List<StudyMaterial>
+    val visibleMaterials: List<StudyMaterial>,
+    val bestQuizScores: Map<FolderCategory, Int> = emptyMap()
 )
 
 data class UnitQuizUiState(
@@ -38,6 +41,8 @@ data class UnitQuizUiState(
     val isLoading: Boolean = false,
     val subjectCode: String = "",
     val folderCategory: FolderCategory? = null,
+    val activeMode: UnitQuizMode = UnitQuizMode.QUICK_CHECK,
+    val weakTopicCount: Int = 0,
     val quizResult: UnitQuizGenerationResult? = null,
     val currentQuestionIndex: Int = 0,
     val selectedOptionIndex: Int? = null,
@@ -54,7 +59,8 @@ class StudentMaterialsViewModel @Inject constructor(
     private val studyMaterialRepository: StudyMaterialRepository,
     private val seedSynchronizer: SeedSynchronizer,
     private val generateUnitQuizUseCase: GenerateUnitQuizUseCase,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val userPreferencesManager: UserPreferencesManager
 ) : ViewModel() {
 
     private val selectedSubjectCode = MutableStateFlow("")
@@ -64,13 +70,20 @@ class StudentMaterialsViewModel @Inject constructor(
     private val _quizState = MutableStateFlow(UnitQuizUiState())
     val quizState: StateFlow<UnitQuizUiState> = _quizState.asStateFlow()
 
+    private val _citedMaterialToPreview = MutableStateFlow<StudyMaterial?>(null)
+    val citedMaterialToPreview: StateFlow<StudyMaterial?> = _citedMaterialToPreview.asStateFlow()
+
+    private val filterInputs = combine(selectedSubjectCode, selectedFolder, searchQuery) { sub, folder, query ->
+        Triple(sub, folder, query)
+    }
+
     val uiState: StateFlow<UiState<StudentMaterialsData>> = combine(
         subjectRepository.observeAllSubjects(),
         studyMaterialRepository.observeAllMaterials(),
-        selectedSubjectCode,
-        selectedFolder,
-        searchQuery
-    ) { dbSubjects, allMaterials, activeSubject, folder, query ->
+        userPreferencesManager.quizMasteryFlow,
+        filterInputs
+    ) { dbSubjects, allMaterials, masteryMap, filters ->
+        val (activeSubject, folder, query) = filters
         val effectiveSubject = when {
             dbSubjects.isEmpty() -> ""
             dbSubjects.any { it.code == activeSubject } -> activeSubject
@@ -85,6 +98,10 @@ class StudentMaterialsViewModel @Inject constructor(
         val counts = FolderCategory.entries.associateWith { cat ->
             subjectMaterials.count { it.folderCategory == cat }
         }
+        val bestScoresForSubject = FolderCategory.entries.mapNotNull { cat ->
+            val key = UserPreferencesManager.quizMasteryKey(effectiveSubject, cat)
+            masteryMap[key]?.let { cat to it }
+        }.toMap()
 
         val trimmedQuery = query.trim()
         val visible = subjectMaterials.filter { material ->
@@ -104,7 +121,8 @@ class StudentMaterialsViewModel @Inject constructor(
                 selectedFolder = folder,
                 searchQuery = query,
                 folderCounts = counts,
-                visibleMaterials = visible
+                visibleMaterials = visible,
+                bestQuizScores = bestScoresForSubject
             )
         ) as UiState<StudentMaterialsData>
     }.catch { error ->
@@ -146,21 +164,84 @@ class StudentMaterialsViewModel @Inject constructor(
         }
     }
 
-    fun startUnitQuiz(subjectCode: String, folder: FolderCategory) {
+    fun applyCitedNavigation(
+        subjectCode: String?,
+        folderCategoryName: String?,
+        materialTitle: String?
+    ) {
+        val cleanSubject = subjectCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val resolvedFolder = folderCategoryName?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            FolderCategory.entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.displayName.equals(raw, ignoreCase = true)
+            }
+        }
+        val cleanTitle = materialTitle?.trim()?.takeIf { it.isNotBlank() }
+
+        if (cleanSubject == null && resolvedFolder == null && cleanTitle == null) return
+
+        viewModelScope.launch {
+            seedSynchronizer.ensureReady()
+            if (cleanSubject != null) {
+                selectedSubjectCode.value = cleanSubject
+            }
+            if (resolvedFolder != null) {
+                selectedFolder.value = resolvedFolder
+            }
+            if (cleanTitle != null) {
+                val allMaterials = studyMaterialRepository.observeAllMaterials().firstOrNull().orEmpty()
+                val scoped = allMaterials.filter { mat ->
+                    (cleanSubject == null || mat.subjectCode.equals(cleanSubject, ignoreCase = true)) &&
+                        (resolvedFolder == null || mat.folderCategory == resolvedFolder)
+                }
+                val match = scoped.firstOrNull {
+                    it.title.equals(cleanTitle, ignoreCase = true) ||
+                        it.fileName.equals(cleanTitle, ignoreCase = true)
+                } ?: scoped.firstOrNull {
+                    it.title.contains(cleanTitle, ignoreCase = true) ||
+                        it.fileName.contains(cleanTitle, ignoreCase = true) ||
+                        cleanTitle.contains(it.title, ignoreCase = true) ||
+                        cleanTitle.contains(it.fileName, ignoreCase = true)
+                } ?: allMaterials.firstOrNull {
+                    it.title.equals(cleanTitle, ignoreCase = true) ||
+                        it.fileName.equals(cleanTitle, ignoreCase = true) ||
+                        it.title.contains(cleanTitle, ignoreCase = true) ||
+                        it.fileName.contains(cleanTitle, ignoreCase = true)
+                }
+                if (match != null) {
+                    selectedSubjectCode.value = match.subjectCode
+                    selectedFolder.value = match.folderCategory
+                    _citedMaterialToPreview.value = match
+                }
+            }
+        }
+    }
+
+    fun clearCitedMaterialPreview() {
+        _citedMaterialToPreview.value = null
+    }
+
+    fun startUnitQuiz(
+        subjectCode: String,
+        folder: FolderCategory,
+        mode: UnitQuizMode = UnitQuizMode.QUICK_CHECK
+    ) {
         _quizState.value = UnitQuizUiState(
             isVisible = true,
             isLoading = true,
             subjectCode = subjectCode,
-            folderCategory = folder
+            folderCategory = folder,
+            activeMode = mode
         )
         viewModelScope.launch {
-            generateUnitQuizUseCase(subjectCode, folder)
+            generateUnitQuizUseCase(subjectCode, folder, mode)
                 .onSuccess { result ->
                     _quizState.value = UnitQuizUiState(
                         isVisible = true,
                         isLoading = false,
                         subjectCode = result.subjectCode,
                         folderCategory = result.folderCategory,
+                        activeMode = result.mode,
+                        weakTopicCount = result.weakTopicCount,
                         quizResult = result
                     )
                 }
@@ -171,6 +252,13 @@ class StudentMaterialsViewModel @Inject constructor(
                     )
                 }
         }
+    }
+
+    fun changeQuizMode(mode: UnitQuizMode) {
+        val current = _quizState.value
+        val folder = current.folderCategory ?: return
+        if (current.activeMode == mode && current.quizResult != null && !current.isLoading) return
+        startUnitQuiz(current.subjectCode, folder, mode)
     }
 
     fun selectQuizOption(optionIndex: Int) {
@@ -214,6 +302,13 @@ class StudentMaterialsViewModel @Inject constructor(
         val nextIndex = current.currentQuestionIndex + 1
         if (nextIndex >= quiz.questions.size) {
             _quizState.value = current.copy(isCompleted = true)
+            viewModelScope.launch {
+                userPreferencesManager.recordQuizBestScore(
+                    subjectCode = quiz.subjectCode,
+                    folderCategory = quiz.folderCategory,
+                    score = current.correctCount
+                )
+            }
         } else {
             _quizState.value = current.copy(
                 currentQuestionIndex = nextIndex,

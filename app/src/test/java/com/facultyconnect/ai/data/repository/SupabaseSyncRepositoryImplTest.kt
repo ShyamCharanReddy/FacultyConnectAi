@@ -28,6 +28,7 @@ import com.facultyconnect.ai.data.remote.dto.SupabaseSignInRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseSignUpRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseStudyMaterialDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseSubjectDto
+import com.facultyconnect.ai.data.remote.dto.SupabaseVerifyInviteRequest
 import com.facultyconnect.ai.domain.model.QuestionStatus
 import com.facultyconnect.ai.domain.model.SyncState
 import com.facultyconnect.ai.domain.model.UserRole
@@ -211,6 +212,9 @@ class SupabaseSyncRepositoryImplTest {
 
         override suspend fun upsertPublicUser(apiKey: String, auth: String, items: List<SupabasePublicUserProfileDto>) =
             Response.success(Unit)
+
+        override suspend fun verifyFacultyInvite(apiKey: String, auth: String, request: SupabaseVerifyInviteRequest) =
+            Response.success(false)
 
         override suspend fun fetchSubjects(apiKey: String, auth: String, select: String): List<SupabaseSubjectDto> {
             fetchSubjectsCalls++

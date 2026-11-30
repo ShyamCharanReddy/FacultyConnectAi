@@ -15,6 +15,7 @@ import com.facultyconnect.ai.data.repository.SupabaseSyncRepositoryImpl
 import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.AnnouncementsRepository
 import com.facultyconnect.ai.domain.repository.AuthRepository
+import com.facultyconnect.ai.domain.repository.EmbeddingCache
 import com.facultyconnect.ai.domain.repository.FolderCommentRepository
 import com.facultyconnect.ai.domain.repository.LectureRepository
 import com.facultyconnect.ai.domain.repository.QueryLogRepository
@@ -69,6 +70,12 @@ abstract class RepositoryModule {
     abstract fun bindSessionPreferences(
         impl: UserPreferencesManager
     ): SessionPreferences
+
+    @Binds
+    @Singleton
+    abstract fun bindEmbeddingCache(
+        impl: UserPreferencesManager
+    ): EmbeddingCache
 
     @Binds
     @Singleton

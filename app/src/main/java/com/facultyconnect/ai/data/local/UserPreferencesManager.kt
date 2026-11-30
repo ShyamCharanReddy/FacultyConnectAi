@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.facultyconnect.ai.domain.model.FolderCategory
 import com.facultyconnect.ai.domain.model.UserRole
+import com.facultyconnect.ai.domain.repository.EmbeddingCache
 import com.facultyconnect.ai.domain.repository.SessionPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -28,7 +30,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 @Singleton
 class UserPreferencesManager @Inject constructor(
     @param:ApplicationContext private val context: Context
-) : SessionPreferences {
+) : SessionPreferences, EmbeddingCache {
     private val json = Json { ignoreUnknownKeys = true }
 
     private object Keys {
@@ -39,6 +41,7 @@ class UserPreferencesManager @Inject constructor(
         val SEED_EMBEDDINGS_UPGRADED = booleanPreferencesKey("seed_embeddings_upgraded")
         val ACCESS_TOKEN = stringPreferencesKey("supabase_access_token")
         val REFRESH_TOKEN = stringPreferencesKey("supabase_refresh_token")
+        val QUIZ_MASTERY = stringPreferencesKey("quiz_mastery_json")
     }
 
     override val currentUserIdFlow: Flow<String?> = context.dataStore.data.map { prefs ->
@@ -111,7 +114,7 @@ class UserPreferencesManager @Inject constructor(
         }
     }
 
-    suspend fun getCachedEmbeddings(): Map<String, List<Float>> {
+    override suspend fun getCachedEmbeddings(): Map<String, List<Float>> {
         val raw = context.dataStore.data.first()[Keys.EMBEDDING_CACHE].orEmpty()
         if (raw.isBlank()) return emptyMap()
         return runCatching {
@@ -119,7 +122,7 @@ class UserPreferencesManager @Inject constructor(
         }.getOrDefault(emptyMap())
     }
 
-    suspend fun cacheEmbedding(cacheKey: String, embedding: List<Float>) {
+    override suspend fun cacheEmbedding(cacheKey: String, embedding: List<Float>) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.EMBEDDING_CACHE]?.let { raw ->
                 runCatching { json.decodeFromString<Map<String, List<Float>>>(raw) }.getOrNull()
@@ -137,8 +140,39 @@ class UserPreferencesManager @Inject constructor(
         }
     }
 
+    val quizMasteryFlow: Flow<Map<String, Int>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.QUIZ_MASTERY].orEmpty()
+        if (raw.isBlank()) {
+            emptyMap()
+        } else {
+            runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrDefault(emptyMap())
+        }
+    }
+
+    suspend fun recordQuizBestScore(
+        subjectCode: String,
+        folderCategory: FolderCategory,
+        score: Int
+    ) {
+        val cleanSubject = subjectCode.trim().uppercase()
+        if (cleanSubject.isBlank() || score < 0) return
+        val key = quizMasteryKey(cleanSubject, folderCategory)
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.QUIZ_MASTERY]?.let { raw ->
+                runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrNull()
+            } ?: emptyMap()
+            val prev = current[key] ?: -1
+            if (score > prev) {
+                prefs[Keys.QUIZ_MASTERY] = json.encodeToString(current + (key to score))
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_COURSE_CODE = ""
         private const val MAX_CACHED_QUERIES = 40
+
+        fun quizMasteryKey(subjectCode: String, folderCategory: FolderCategory): String =
+            "${subjectCode.trim().uppercase()}:${folderCategory.name}"
     }
 }

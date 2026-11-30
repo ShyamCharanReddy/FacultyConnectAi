@@ -4,6 +4,7 @@ import com.facultyconnect.ai.domain.model.FolderCategory
 import com.facultyconnect.ai.domain.model.LectureChunk
 import com.facultyconnect.ai.domain.model.StudentQueryLog
 import com.facultyconnect.ai.domain.model.StudyMaterial
+import com.facultyconnect.ai.domain.model.UnitQuizMode
 import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.EmbeddingResult
 import com.facultyconnect.ai.domain.repository.GeneratedTextResult
@@ -115,6 +116,65 @@ class GenerateUnitQuizUseCaseTest {
         assertEquals(5, result.questions.size)
         assertTrue(result.questions.map { it.correctOptionIndex }.toSet().size > 1)
         assertTrue(result.questions.first().question.contains("Virtual Memory Paging"))
+    }
+
+    @Test
+    fun `exam scenario mode produces 5 scenario-framed questions`() = runTest {
+        val useCase = GenerateUnitQuizUseCase(
+            lectureRepository = FakeLectureRepository(),
+            studyMaterialRepository = FakeStudyMaterialRepository(),
+            aiRepository = OfflineAiRepository(remoteJsonResponse = null),
+            queryLogRepository = RecordingQueryLogRepository()
+        )
+
+        val result = useCase("CS101", FolderCategory.UNIT_1, UnitQuizMode.EXAM_SCENARIO).getOrThrow()
+        assertEquals(UnitQuizMode.EXAM_SCENARIO, result.mode)
+        assertEquals(5, result.questions.size)
+        assertTrue(result.questions.all { it.question.startsWith("Exam Scenario") })
+    }
+
+    @Test
+    fun `retest weak topics targets logged quiz misses and low confidence unit queries`() = runTest {
+        val logRepo = RecordingQueryLogRepository().apply {
+            logged += StudentQueryLog(
+                id = "m1",
+                subjectCode = "CS101",
+                studentName = "Aarav Verma",
+                queryText = "[Quiz Miss - Unit 1] Logarithmic Complexity: Binary search trace?",
+                matchedLectureTitle = "Unit 1 • AI Practice Quiz",
+                similarityScore = 0.0f,
+                isQuestionSubmission = false
+            )
+            logged += StudentQueryLog(
+                id = "s1",
+                subjectCode = "CS101",
+                studentName = "Aarav Verma",
+                queryText = "Master Theorem recurrence relation case 2",
+                matchedLectureTitle = "Unit 1 • Lecture1_Complexity_Slides.pptx",
+                similarityScore = 0.42f,
+                isQuestionSubmission = true
+            )
+        }
+        val useCase = GenerateUnitQuizUseCase(
+            lectureRepository = FakeLectureRepository(),
+            studyMaterialRepository = FakeStudyMaterialRepository(),
+            aiRepository = OfflineAiRepository(remoteJsonResponse = null),
+            queryLogRepository = logRepo
+        )
+
+        val result = useCase("CS101", FolderCategory.UNIT_1, UnitQuizMode.RETEST_WEAK_TOPICS).getOrThrow()
+        assertEquals(UnitQuizMode.RETEST_WEAK_TOPICS, result.mode)
+        assertEquals(2, result.weakTopicCount)
+        assertEquals(5, result.questions.size)
+        assertTrue(
+            result.questions.any { it.concept.contains("Logarithmic Complexity", ignoreCase = true) }
+        )
+        assertTrue(
+            result.questions.any {
+                it.concept.contains("Master Theorem", ignoreCase = true) ||
+                    it.question.contains("Master Theorem", ignoreCase = true)
+            }
+        )
     }
 
     private class RecordingQueryLogRepository : QueryLogRepository {

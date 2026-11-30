@@ -49,7 +49,12 @@ object MaterialExportHelper {
     private const val DOWNLOADS_CHANNEL_ID = "downloads_channel"
     private const val DOWNLOADS_CHANNEL_NAME = "Study Material Downloads"
 
-    fun readPickedDocument(context: Context, uri: Uri): PickedDocumentInfo {
+    fun readPickedDocument(
+        context: Context,
+        uri: Uri,
+        mimeTypeHint: String? = null,
+        fileNameHint: String? = null
+    ): PickedDocumentInfo {
         val resolver = context.contentResolver
         runCatching {
             resolver.takePersistableUriPermission(
@@ -58,7 +63,7 @@ object MaterialExportHelper {
             )
         }
 
-        var displayName = "Uploaded_Material.txt"
+        var displayName = fileNameHint?.takeIf { it.isNotBlank() } ?: "Uploaded_Material.txt"
         var byteSize = -1L
         resolver.query(
             uri,
@@ -79,17 +84,19 @@ object MaterialExportHelper {
             }
         }
 
-        val mimeType = resolver.getType(uri) ?: inferMimeType(displayName)
+        val mimeType = mimeTypeHint?.takeIf { it.isNotBlank() }
+            ?: resolver.getType(uri)
+            ?: inferMimeType(displayName)
         val extension = inferExtension(displayName, mimeType)
-        val extractedText = if (mimeType.startsWith("text/") ||
-            extension in setOf("TXT", "MD", "CSV")
-        ) {
-            runCatching {
-                resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull().orEmpty()
-        } else {
-            ""
-        }
+        val extractedText = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                DocumentTextExtractor.extractFromStream(
+                    inputStream = stream,
+                    mimeType = mimeType,
+                    fileName = displayName
+                )
+            }
+        }.getOrNull().orEmpty()
 
         val sizeLabel = if (byteSize > 0) formatByteSize(byteSize) else "Uploaded"
 

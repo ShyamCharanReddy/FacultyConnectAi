@@ -20,6 +20,7 @@ val supabaseUrl: String = (localProperties.getProperty("SUPABASE_URL") ?: "")
     .removeSuffix("/rest/v1")
     .trimEnd('/')
 val supabaseAnonKey: String = (localProperties.getProperty("SUPABASE_ANON_KEY") ?: "").trim()
+val facultyInviteCodeProp: String = (localProperties.getProperty("FACULTY_INVITE_CODE") ?: System.getenv("FACULTY_INVITE_CODE") ?: "").trim()
 
 fun readConfigValue(key: String): String =
     (localProperties.getProperty(key) ?: System.getenv(key) ?: "").trim()
@@ -64,7 +65,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            val debugInviteCode = facultyInviteCodeProp.ifBlank { "FACULTY-2026" }
+            buildConfigField("String", "FACULTY_INVITE_CODE", "\"$debugInviteCode\"")
+        }
         release {
+            buildConfigField("String", "FACULTY_INVITE_CODE", "\"$facultyInviteCodeProp\"")
             isMinifyEnabled = true
             isShrinkResources = true
             if (hasReleaseSigning) {
@@ -121,6 +127,11 @@ dependencies {
 
     // Gemini Client SDK
     implementation(libs.generativeai)
+
+    // WorkManager + Hilt Worker
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

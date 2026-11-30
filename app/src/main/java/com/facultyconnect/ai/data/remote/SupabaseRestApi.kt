@@ -8,6 +8,7 @@ import com.facultyconnect.ai.data.remote.dto.SupabasePublicUserProfileDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseQuestionDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseStudyMaterialDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseSubjectDto
+import com.facultyconnect.ai.data.remote.dto.SupabaseVerifyInviteRequest
 import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
@@ -36,6 +37,13 @@ interface SupabaseRestApi {
         @Header("Authorization") auth: String,
         @Body items: List<SupabasePublicUserProfileDto>
     ): Response<Unit>
+
+    @POST("rest/v1/rpc/verify_faculty_invite")
+    suspend fun verifyFacultyInvite(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") auth: String,
+        @Body request: SupabaseVerifyInviteRequest
+    ): Response<Boolean>
 
     @GET("rest/v1/subjects")
     suspend fun fetchSubjects(

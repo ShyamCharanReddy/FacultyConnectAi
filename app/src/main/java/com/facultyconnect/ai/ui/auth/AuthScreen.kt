@@ -1,5 +1,6 @@
 package com.facultyconnect.ai.ui.auth
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AssistChip
@@ -245,6 +247,25 @@ fun AuthScreen(
                             enabled = !state.isLoading,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        AnimatedVisibility(visible = state.selectedRole == UserRole.FACULTY) {
+                            OutlinedTextField(
+                                value = state.facultyInviteCode,
+                                onValueChange = viewModel::onFacultyInviteCodeChanged,
+                                label = { Text("Institutional Faculty Invite Code") },
+                                placeholder = { Text("Enter department invite code") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null)
+                                },
+                                isError = state.facultyInviteError != null,
+                                supportingText = state.facultyInviteError?.let { { Text(it) } }
+                                    ?: {
+                                        Text("Required for Faculty accounts unless signing up with a faculty domain email.")
+                                    },
+                                singleLine = true,
+                                enabled = !state.isLoading,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
 
                     if (state.mode == AuthMode.LOGIN) {

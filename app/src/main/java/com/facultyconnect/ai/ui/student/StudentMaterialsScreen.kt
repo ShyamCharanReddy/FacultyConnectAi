@@ -47,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,14 +84,37 @@ import kotlinx.coroutines.withContext
 fun StudentMaterialsScreen(
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    initialSubjectCode: String? = null,
+    initialFolderCategory: String? = null,
+    initialMaterialTitle: String? = null,
     viewModel: StudentMaterialsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val quizState by viewModel.quizState.collectAsStateWithLifecycle()
+    val citedMaterialToPreview by viewModel.citedMaterialToPreview.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var previewMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingDownloadAfterPermission by remember { mutableStateOf<StudyMaterial?>(null) }
+
+    LaunchedEffect(initialSubjectCode, initialFolderCategory, initialMaterialTitle) {
+        if (!initialSubjectCode.isNullOrBlank() ||
+            !initialFolderCategory.isNullOrBlank() ||
+            !initialMaterialTitle.isNullOrBlank()
+        ) {
+            viewModel.applyCitedNavigation(
+                subjectCode = initialSubjectCode,
+                folderCategoryName = initialFolderCategory,
+                materialTitle = initialMaterialTitle
+            )
+        }
+    }
+
+    LaunchedEffect(citedMaterialToPreview) {
+        val target = citedMaterialToPreview ?: return@LaunchedEffect
+        previewMaterial = target
+        viewModel.clearCitedMaterialPreview()
+    }
 
     fun executeDownload(material: StudyMaterial) {
         scope.launch {
@@ -238,7 +262,10 @@ fun StudentMaterialsScreen(
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Text(
                                         text = "${activeUnitFolder.displayName} Self-Check",
                                         style = MaterialTheme.typography.titleSmall,
@@ -249,6 +276,21 @@ fun StudentMaterialsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    val bestScore = data.bestQuizScores[activeUnitFolder]
+                                    if (bestScore != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = SuccessGreen.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "Best: $bestScore/5",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SuccessGreen,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 FilledTonalButton(
                                     onClick = {
@@ -318,13 +360,14 @@ fun StudentMaterialsScreen(
             if (quizState.isVisible) {
                 UnitPracticeQuizSheet(
                     state = quizState,
+                    onChangeMode = viewModel::changeQuizMode,
                     onSelectOption = viewModel::selectQuizOption,
                     onCheckAnswer = viewModel::submitQuizAnswer,
                     onNextQuestion = viewModel::nextQuizQuestion,
                     onRetryQuiz = {
                         val folder = quizState.folderCategory
                         if (folder != null) {
-                            viewModel.startUnitQuiz(quizState.subjectCode, folder)
+                            viewModel.startUnitQuiz(quizState.subjectCode, folder, quizState.activeMode)
                         }
                     },
                     onDismiss = viewModel::dismissUnitQuiz

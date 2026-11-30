@@ -17,7 +17,8 @@ interface AuthRepository {
         email: String,
         password: String,
         role: UserRole,
-        departmentOrCourse: String = "CS101"
+        departmentOrCourse: String = "CS101",
+        facultyInviteCode: String = ""
     ): Result<User>
 
     suspend fun login(

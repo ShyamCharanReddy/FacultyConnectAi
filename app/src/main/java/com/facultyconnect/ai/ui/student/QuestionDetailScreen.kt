@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +40,7 @@ import com.facultyconnect.ai.ui.common.formatTimestamp
 
 @Composable
 fun QuestionDetailScreen(
+    onCitationClick: (subjectCode: String, citationLabel: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     viewModel: QuestionDetailViewModel = hiltViewModel()
 ) {
@@ -120,7 +122,12 @@ fun QuestionDetailScreen(
                         items = data.answers,
                         key = { it.id }
                     ) { answer ->
-                        AnswerThreadCard(answer = answer)
+                        AnswerThreadCard(
+                            answer = answer,
+                            onCitationClick = { label ->
+                                onCitationClick(data.question.courseCode, label)
+                            }
+                        )
                     }
                 }
 
@@ -139,7 +146,10 @@ fun QuestionDetailScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AnswerThreadCard(answer: Answer) {
+private fun AnswerThreadCard(
+    answer: Answer,
+    onCitationClick: (String) -> Unit
+) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -168,11 +178,17 @@ private fun AnswerThreadCard(answer: Answer) {
                 ) {
                     answer.citedSources.forEach { title ->
                         AssistChip(
-                            onClick = {},
+                            onClick = { onCitationClick(title) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.MenuBook,
                                     contentDescription = null
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Open material"
                                 )
                             },
                             label = { Text(title) }

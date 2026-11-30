@@ -1,5 +1,6 @@
 package com.facultyconnect.ai.ui.chatbot
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -56,6 +58,7 @@ fun FloatingAiChatbotSheet(
     initialSubjectCode: String? = null,
     initialPrompt: String? = null,
     onInitialPromptConsumed: () -> Unit = {},
+    onCitationClick: (String) -> Unit = {},
     viewModel: FloatingAiChatbotViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -151,7 +154,10 @@ fun FloatingAiChatbotSheet(
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {
                 items(state.messages, key = { it.id }) { msg ->
-                    ChatMessageBubble(message = msg)
+                    ChatMessageBubble(
+                        message = msg,
+                        onCitationClick = onCitationClick
+                    )
                 }
             }
 
@@ -202,7 +208,10 @@ fun FloatingAiChatbotSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatMessageBubble(message: ChatbotMessage) {
+private fun ChatMessageBubble(
+    message: ChatbotMessage,
+    onCitationClick: (String) -> Unit
+) {
     val alignment = if (message.isUser) Alignment.End else Alignment.Start
     val containerColor = if (message.isUser) {
         MaterialTheme.colorScheme.primaryContainer
@@ -242,7 +251,8 @@ private fun ChatMessageBubble(message: ChatbotMessage) {
                         message.citedSources.forEach { src ->
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surface
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.clickable { onCitationClick(src) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -259,6 +269,12 @@ private fun ChatMessageBubble(message: ChatbotMessage) {
                                         text = src,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open material",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
                             }

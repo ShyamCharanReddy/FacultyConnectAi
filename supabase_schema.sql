@@ -129,6 +129,43 @@ create table if not exists public.student_query_logs (
     timestamp bigint not null
 );
 
+-- 11. Faculty Invite Guardrail Table + RPC Validator
+create table if not exists public.faculty_invites (
+    code text primary key,
+    department text not null default 'ALL',
+    is_active boolean not null default true,
+    created_at bigint not null
+);
+
+alter table public.faculty_invites enable row level security;
+
+-- Never allow clients to list invite codes directly; validate individually via SECURITY DEFINER RPC.
+create policy "Deny direct listing of faculty_invites"
+on public.faculty_invites for all
+using (false)
+with check (false);
+
+create or replace function public.verify_faculty_invite(invite_code text)
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+    select exists (
+        select 1
+        from public.faculty_invites
+        where code = trim(invite_code)
+          and is_active = true
+    );
+$$;
+
+grant execute on function public.verify_faculty_invite(text) to anon, authenticated;
+
+-- Example seed invite (replace/rotate before production launch):
+insert into public.faculty_invites (code, department, is_active, created_at)
+values ('FACULTY-2026', 'ALL', true, extract(epoch from now())::bigint * 1000)
+on conflict (code) do nothing;
+
 -- Indexes for fast subject/course filtering
 create index if not exists idx_study_materials_subject on public.study_materials(subject_code, folder_category);
 create index if not exists idx_questions_course on public.questions(course_code, created_at desc);
@@ -286,7 +323,14 @@ with check (
     and coalesce(auth.jwt() -> 'user_metadata' ->> 'role', auth.jwt() -> 'app_metadata' ->> 'role') = 'FACULTY'
 );
 
-create policy "Faculty update/delete study-materials bucket"
+create policy "Faculty update study-materials bucket"
+on storage.objects for update
+using (
+    bucket_id = 'study-materials'
+    and coalesce(auth.jwt() -> 'user_metadata' ->> 'role', auth.jwt() -> 'app_metadata' ->> 'role') = 'FACULTY'
+);
+
+create policy "Faculty delete study-materials bucket"
 on storage.objects for delete
 using (
     bucket_id = 'study-materials'

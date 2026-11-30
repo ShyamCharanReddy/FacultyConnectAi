@@ -1,5 +1,6 @@
 package com.facultyconnect.ai.ui.navigation
 
+import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,15 +51,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavType
+import com.facultyconnect.ai.util.CitationParser
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.facultyconnect.ai.data.sync.CloudSyncWorker
 import com.facultyconnect.ai.domain.model.SyncState
 import com.facultyconnect.ai.domain.model.SyncStatus
 import com.facultyconnect.ai.domain.model.User
@@ -77,6 +84,7 @@ import com.facultyconnect.ai.ui.student.AskQuestionScreen
 import com.facultyconnect.ai.ui.student.QuestionDetailScreen
 import com.facultyconnect.ai.ui.student.StudentMaterialsScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -92,10 +100,13 @@ sealed interface SessionState {
 
 @HiltViewModel
 class AppSessionViewModel @Inject constructor(
+    @param:ApplicationContext private val appContext: Context,
     private val authRepository: AuthRepository,
     announcementsRepository: AnnouncementsRepository,
     private val supabaseSyncRepository: SupabaseSyncRepository
 ) : ViewModel() {
+
+    private var lastAutoSyncMs: Long = 0L
 
     val sessionState: StateFlow<SessionState> = authRepository.currentUserFlow
         .map { user ->
@@ -120,17 +131,37 @@ class AppSessionViewModel @Inject constructor(
         viewModelScope.launch {
             var syncedForSession = false
             authRepository.currentUserFlow.collect { user ->
-                if (user != null && !syncedForSession && supabaseSyncRepository.isConfigured) {
-                    syncedForSession = true
-                    supabaseSyncRepository.syncNow()
-                } else if (user == null) {
+                if (user != null) {
+                    if (supabaseSyncRepository.isConfigured) {
+                        CloudSyncWorker.enqueuePeriodicSync(appContext)
+                        if (!syncedForSession) {
+                            syncedForSession = true
+                            lastAutoSyncMs = System.currentTimeMillis()
+                            supabaseSyncRepository.syncNow()
+                        }
+                    }
+                } else {
                     syncedForSession = false
+                    lastAutoSyncMs = 0L
+                    CloudSyncWorker.cancelPeriodicSync(appContext)
                 }
             }
         }
     }
 
+    fun syncOnResumeIfNeeded() {
+        val currentState = sessionState.value
+        if (currentState !is SessionState.Authenticated || !supabaseSyncRepository.isConfigured) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSyncMs < RESUME_SYNC_COOLDOWN_MS) return
+        lastAutoSyncMs = now
+        viewModelScope.launch {
+            supabaseSyncRepository.syncNow()
+        }
+    }
+
     fun triggerCloudSync() {
+        lastAutoSyncMs = System.currentTimeMillis()
         viewModelScope.launch {
             supabaseSyncRepository.syncNow()
         }
@@ -138,8 +169,13 @@ class AppSessionViewModel @Inject constructor(
 
     fun logout() {
         viewModelScope.launch {
+            CloudSyncWorker.cancelPeriodicSync(appContext)
             authRepository.logout()
         }
+    }
+
+    companion object {
+        private const val RESUME_SYNC_COOLDOWN_MS = 15_000L
     }
 }
 
@@ -151,6 +187,19 @@ fun AppNavigation(
     val sessionState by sessionViewModel.sessionState.collectAsStateWithLifecycle()
     val unreadAnnouncementsCount by sessionViewModel.unreadAnnouncementsCount.collectAsStateWithLifecycle()
     val syncStatus by sessionViewModel.syncStatus.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, sessionState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                sessionViewModel.syncOnResumeIfNeeded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     when (val state = sessionState) {
         SessionState.Loading -> {
@@ -213,6 +262,7 @@ private fun AuthenticatedNavShell(
                     UserRole.STUDENT -> {
                         val isAllowed = currentRoute == Screen.StudentAsk.route ||
                             currentRoute == Screen.StudentMaterials.route ||
+                            currentRoute?.startsWith(Screen.StudentMaterials.baseRoute) == true ||
                             currentRoute == Screen.QuestionDetail.route ||
                             currentRoute == Screen.Announcements.route
                         if (currentRoute != null && !isAllowed) {
@@ -252,7 +302,7 @@ private fun AuthenticatedNavShell(
         Screen.StruggleReport.route -> "AI Struggle Report"
         Screen.FacultyInbox.route -> "Faculty Portal"
         Screen.FacultyMaterials.route -> "Subject Materials"
-        Screen.StudentMaterials.route -> "Study Materials"
+        Screen.StudentMaterials.route, Screen.StudentMaterials.baseRoute -> "Study Materials"
         Screen.Announcements.route -> "Announcements"
         else -> "FacultyConnect AI"
     }
@@ -261,7 +311,7 @@ private fun AuthenticatedNavShell(
         when (activeUser?.role) {
             UserRole.STUDENT -> listOf(
                 BottomNavTab(Screen.StudentAsk.route, "Ask AI & Q&A", Icons.Default.AutoAwesome),
-                BottomNavTab(Screen.StudentMaterials.route, "Materials", Icons.Default.FolderCopy),
+                BottomNavTab(Screen.StudentMaterials.baseRoute, "Materials", Icons.Default.FolderCopy),
                 BottomNavTab(
                     route = Screen.Announcements.route,
                     label = "Announcements",
@@ -278,11 +328,31 @@ private fun AuthenticatedNavShell(
         }
     }
     val showBottomBar = activeUser != null &&
-        bottomTabs.any { it.route == currentRoute }
+        bottomTabs.any { currentRoute?.startsWith(it.route) == true }
     val showChatbotFab = activeUser != null && currentRoute != Screen.Auth.route
     var showChatbotSheet by remember { mutableStateOf(false) }
     var pendingChatbotSubject by remember { mutableStateOf<String?>(null) }
     var pendingChatbotPrompt by remember { mutableStateOf<String?>(null) }
+
+    fun openCitedMaterial(citationLabel: String, fallbackSubjectCode: String? = null) {
+        val parsed = CitationParser.parse(citationLabel, fallbackSubjectCode)
+        showChatbotSheet = false
+        if (activeUser?.role == UserRole.FACULTY) {
+            navController.navigate(Screen.FacultyMaterials.route) {
+                launchSingleTop = true
+            }
+        } else {
+            navController.navigate(
+                Screen.StudentMaterials.createRoute(
+                    subjectCode = parsed?.subjectCode,
+                    folderCategory = parsed?.folderCategory?.name,
+                    materialTitle = parsed?.materialTitle ?: citationLabel
+                )
+            ) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -351,10 +421,11 @@ private fun AuthenticatedNavShell(
             if (showBottomBar) {
                 NavigationBar {
                     bottomTabs.forEach { tab ->
+                        val isTabSelected = currentRoute?.startsWith(tab.route) == true
                         NavigationBarItem(
-                            selected = currentRoute == tab.route,
+                            selected = isTabSelected,
                             onClick = {
-                                if (currentRoute != tab.route) {
+                                if (!isTabSelected) {
                                     navController.navigate(tab.route) {
                                         popUpTo(bottomTabs.first().route) {
                                             saveState = true
@@ -412,8 +483,32 @@ private fun AuthenticatedNavShell(
                 )
             }
 
-            composable(route = Screen.StudentMaterials.route) {
-                StudentMaterialsScreen(snackbarHostState = snackbarHostState)
+            composable(
+                route = Screen.StudentMaterials.route,
+                arguments = listOf(
+                    navArgument("subjectCode") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                    navArgument("folderCategory") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                    navArgument("materialTitle") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                )
+            ) { backStackEntry ->
+                StudentMaterialsScreen(
+                    snackbarHostState = snackbarHostState,
+                    initialSubjectCode = backStackEntry.arguments?.getString("subjectCode"),
+                    initialFolderCategory = backStackEntry.arguments?.getString("folderCategory"),
+                    initialMaterialTitle = backStackEntry.arguments?.getString("materialTitle")
+                )
             }
 
             composable(
@@ -422,7 +517,11 @@ private fun AuthenticatedNavShell(
                     navArgument("questionId") { type = NavType.StringType }
                 )
             ) {
-                QuestionDetailScreen()
+                QuestionDetailScreen(
+                    onCitationClick = { subjectCode, citationLabel ->
+                        openCitedMaterial(citationLabel, subjectCode)
+                    }
+                )
             }
 
             composable(route = Screen.FacultyInbox.route) {
@@ -485,6 +584,9 @@ private fun AuthenticatedNavShell(
             onInitialPromptConsumed = {
                 pendingChatbotPrompt = null
                 pendingChatbotSubject = null
+            },
+            onCitationClick = { citationLabel ->
+                openCitedMaterial(citationLabel)
             }
         )
     }

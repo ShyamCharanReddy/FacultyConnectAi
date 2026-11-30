@@ -27,10 +27,12 @@ data class AuthUiState(
     val password: String = "",
     val selectedRole: UserRole = UserRole.STUDENT,
     val courseCode: String = "",
+    val facultyInviteCode: String = "",
     val fullNameError: String? = null,
     val emailError: String? = null,
     val passwordError: String? = null,
     val courseError: String? = null,
+    val facultyInviteError: String? = null,
     val authError: String? = null,
     val infoMessage: String? = null,
     val isLoading: Boolean = false,
@@ -53,6 +55,7 @@ class AuthViewModel @Inject constructor(
                 emailError = null,
                 passwordError = null,
                 courseError = null,
+                facultyInviteError = null,
                 authError = null,
                 infoMessage = null
             )
@@ -72,11 +75,24 @@ class AuthViewModel @Inject constructor(
     }
 
     fun onRoleSelected(role: UserRole) {
-        _uiState.update { it.copy(selectedRole = role, authError = null, infoMessage = null) }
+        _uiState.update {
+            it.copy(
+                selectedRole = role,
+                facultyInviteError = null,
+                authError = null,
+                infoMessage = null
+            )
+        }
     }
 
     fun onCourseCodeChanged(value: String) {
         _uiState.update { it.copy(courseCode = value, courseError = null, authError = null, infoMessage = null) }
+    }
+
+    fun onFacultyInviteCodeChanged(value: String) {
+        _uiState.update {
+            it.copy(facultyInviteCode = value, facultyInviteError = null, authError = null, infoMessage = null)
+        }
     }
 
     fun fillDemoStudent() {
@@ -124,7 +140,8 @@ class AuthViewModel @Inject constructor(
                     email = state.email,
                     password = state.password,
                     role = state.selectedRole,
-                    departmentOrCourse = state.courseCode
+                    departmentOrCourse = state.courseCode,
+                    facultyInviteCode = state.facultyInviteCode
                 )
             }
 
@@ -214,14 +231,34 @@ class AuthViewModel @Inject constructor(
             "Course code is required"
         } else null
 
-        val hasErrors = listOf(fullNameError, emailError, passwordError, courseError).any { it != null }
+        val domain = cleanEmail.lowercase().substringAfter('@', "")
+        val isFacultyDomain = domain.startsWith("faculty.") ||
+            domain.contains(".faculty.") ||
+            (domain.endsWith(".edu.in") && domain.contains("faculty"))
+        val facultyInviteError = if (
+            state.mode == AuthMode.SIGN_UP &&
+            state.selectedRole == UserRole.FACULTY &&
+            !isFacultyDomain &&
+            state.facultyInviteCode.isBlank()
+        ) {
+            "Valid institutional Faculty Invite Code required"
+        } else null
+
+        val hasErrors = listOf(
+            fullNameError,
+            emailError,
+            passwordError,
+            courseError,
+            facultyInviteError
+        ).any { it != null }
         if (hasErrors) {
             _uiState.update {
                 it.copy(
                     fullNameError = fullNameError,
                     emailError = emailError,
                     passwordError = passwordError,
-                    courseError = courseError
+                    courseError = courseError,
+                    facultyInviteError = facultyInviteError
                 )
             }
         }

@@ -12,6 +12,7 @@ import com.facultyconnect.ai.data.remote.dto.SupabaseRefreshRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseSignInRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseSignUpRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseUserMetadataDto
+import com.facultyconnect.ai.data.remote.dto.SupabaseVerifyInviteRequest
 import com.facultyconnect.ai.domain.model.User
 import com.facultyconnect.ai.domain.model.UserRole
 import com.facultyconnect.ai.domain.repository.AuthRepository
@@ -43,13 +44,15 @@ class AuthRepositoryImpl @Inject constructor(
     private val supabaseRestApi: SupabaseRestApi,
     private val supabaseSyncRepository: SupabaseSyncRepository,
     @param:Named("supabaseUrl") private val supabaseUrl: String,
-    @param:Named("supabaseAnonKey") private val supabaseAnonKey: String
+    @param:Named("supabaseAnonKey") private val supabaseAnonKey: String,
+    @param:Named("facultyInviteCode") private val configuredInviteCode: String
 ) : AuthRepository {
 
     constructor(
         userDao: UserDao,
         sessionPreferences: SessionPreferences,
-        seedSynchronizer: SeedSynchronizer
+        seedSynchronizer: SeedSynchronizer,
+        configuredInviteCode: String = "FACULTY-2026"
     ) : this(
         userDao = userDao,
         sessionPreferences = sessionPreferences,
@@ -58,7 +61,8 @@ class AuthRepositoryImpl @Inject constructor(
         supabaseRestApi = NoOpRestApi,
         supabaseSyncRepository = NoOpSupabaseSyncRepository,
         supabaseUrl = "",
-        supabaseAnonKey = ""
+        supabaseAnonKey = "",
+        configuredInviteCode = configuredInviteCode
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -88,7 +92,8 @@ class AuthRepositoryImpl @Inject constructor(
         email: String,
         password: String,
         role: UserRole,
-        departmentOrCourse: String
+        departmentOrCourse: String,
+        facultyInviteCode: String
     ): Result<User> = runCatching {
         seedSynchronizer.ensureReady()
 
@@ -100,6 +105,15 @@ class AuthRepositoryImpl @Inject constructor(
         require(EMAIL_REGEX.matches(cleanEmail)) { "Enter a valid institutional email address." }
         require(password.length >= MIN_PASSWORD_LENGTH) {
             "Password must be at least $MIN_PASSWORD_LENGTH characters."
+        }
+
+        if (role == UserRole.FACULTY) {
+            val verified = verifyFacultyEligibility(cleanEmail, facultyInviteCode)
+            if (!verified) {
+                throw IllegalArgumentException(
+                    "Valid institutional Faculty Invite Code required for Faculty registration."
+                )
+            }
         }
 
         if (isSupabaseAuthEnabled) {
@@ -318,6 +332,33 @@ class AuthRepositoryImpl @Inject constructor(
         sessionPreferences.clearSession()
     }
 
+    private suspend fun verifyFacultyEligibility(email: String, enteredInviteCode: String): Boolean {
+        val domain = email.substringAfter('@', "")
+        val isFacultyDomain = domain.startsWith("faculty.") ||
+            domain.contains(".faculty.") ||
+            (domain.endsWith(".edu.in") && domain.contains("faculty"))
+        if (isFacultyDomain) return true
+
+        val cleanInvite = enteredInviteCode.trim()
+        if (cleanInvite.isBlank()) return false
+
+        if (isSupabaseAuthEnabled) {
+            val rpcResult = runCatching {
+                val resp = supabaseRestApi.verifyFacultyInvite(
+                    apiKey = supabaseAnonKey,
+                    auth = "Bearer $supabaseAnonKey",
+                    request = SupabaseVerifyInviteRequest(cleanInvite)
+                )
+                if (resp.isSuccessful) resp.body() == true else null
+            }.getOrNull()
+            if (rpcResult != null) {
+                return rpcResult
+            }
+        }
+
+        return configuredInviteCode.isNotBlank() && cleanInvite == configuredInviteCode
+    }
+
     private fun extractAuthError(
         response: Response<SupabaseAuthResponseDto>,
         fallback: String
@@ -358,6 +399,8 @@ class AuthRepositoryImpl @Inject constructor(
                 emptyList<com.facultyconnect.ai.data.remote.dto.SupabasePublicUserProfileDto>()
             override suspend fun upsertPublicUser(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabasePublicUserProfileDto>) =
                 Response.success(Unit)
+            override suspend fun verifyFacultyInvite(apiKey: String, auth: String, request: SupabaseVerifyInviteRequest) =
+                Response.success(false)
             override suspend fun fetchSubjects(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseSubjectDto>()
             override suspend fun upsertSubjects(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseSubjectDto>) = Response.success(Unit)
             override suspend fun deleteSubject(apiKey: String, auth: String, codeFilter: String) = Response.success(Unit)

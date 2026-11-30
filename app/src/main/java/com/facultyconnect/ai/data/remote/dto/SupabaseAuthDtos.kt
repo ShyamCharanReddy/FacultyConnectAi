@@ -34,6 +34,11 @@ data class SupabaseRecoverRequest(
 )
 
 @Serializable
+data class SupabaseVerifyInviteRequest(
+    @SerialName("invite_code") val inviteCode: String
+)
+
+@Serializable
 data class SupabaseAuthUserDto(
     val id: String,
     val email: String? = null,

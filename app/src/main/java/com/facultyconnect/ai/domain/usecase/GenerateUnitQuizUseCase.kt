@@ -2,6 +2,7 @@ package com.facultyconnect.ai.domain.usecase
 
 import com.facultyconnect.ai.domain.model.FolderCategory
 import com.facultyconnect.ai.domain.model.UnitQuizGenerationResult
+import com.facultyconnect.ai.domain.model.UnitQuizMode
 import com.facultyconnect.ai.domain.model.UnitQuizQuestion
 import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.LectureRepository
@@ -23,7 +24,8 @@ class GenerateUnitQuizUseCase @Inject constructor(
 
     suspend operator fun invoke(
         subjectCode: String,
-        folderCategory: FolderCategory
+        folderCategory: FolderCategory,
+        mode: UnitQuizMode = UnitQuizMode.QUICK_CHECK
     ): Result<UnitQuizGenerationResult> = runCatching {
         val cleanSubject = subjectCode.trim().uppercase()
         val unitMaterials = studyMaterialRepository.getMaterialsBySubjectAndFolder(
@@ -34,6 +36,11 @@ class GenerateUnitQuizUseCase @Inject constructor(
             .filter { chunk ->
                 chunk.lectureTitle.startsWith(folderCategory.displayName, ignoreCase = true)
             }
+        val weakTopics = if (mode == UnitQuizMode.RETEST_WEAK_TOPICS) {
+            collectWeakTopics(cleanSubject, folderCategory)
+        } else {
+            emptyList()
+        }
 
         val combinedNotes = buildString {
             unitChunks.forEach { chunk ->
@@ -53,7 +60,7 @@ class GenerateUnitQuizUseCase @Inject constructor(
         if (aiRepository.isApiKeyConfigured && combinedNotes.isNotBlank()) {
             val aiResult = aiRepository.generateUnitQuizJson(
                 systemPrompt = QUIZ_SYSTEM_PROMPT,
-                quizPrompt = buildQuizPrompt(cleanSubject, folderCategory, combinedNotes)
+                quizPrompt = buildQuizPrompt(cleanSubject, folderCategory, combinedNotes, mode, weakTopics)
             ).getOrNull()
 
             if (aiResult != null && aiResult.isFromRemoteModel && aiResult.text.isNotBlank()) {
@@ -63,7 +70,9 @@ class GenerateUnitQuizUseCase @Inject constructor(
                         subjectCode = cleanSubject,
                         folderCategory = folderCategory,
                         questions = parsed.take(5),
-                        isFromRemoteModel = true
+                        isFromRemoteModel = true,
+                        mode = mode,
+                        weakTopicCount = weakTopics.size
                     )
                 }
             }
@@ -72,9 +81,42 @@ class GenerateUnitQuizUseCase @Inject constructor(
         UnitQuizGenerationResult(
             subjectCode = cleanSubject,
             folderCategory = folderCategory,
-            questions = buildDeterministicUnitQuiz(cleanSubject, folderCategory, combinedNotes),
-            isFromRemoteModel = false
+            questions = buildDeterministicUnitQuiz(cleanSubject, folderCategory, combinedNotes, mode, weakTopics),
+            isFromRemoteModel = false,
+            mode = mode,
+            weakTopicCount = weakTopics.size
         )
+    }
+
+    private suspend fun collectWeakTopics(
+        subjectCode: String,
+        folderCategory: FolderCategory
+    ): List<String> {
+        val missPrefix = "[Quiz Miss - ${folderCategory.displayName}]"
+        return queryLogRepository.getLogsBySubject(subjectCode)
+            .mapNotNull { log ->
+                val text = log.queryText.trim()
+                when {
+                    text.startsWith(missPrefix, ignoreCase = true) -> {
+                        text.removeRange(0, missPrefix.length)
+                            .trim()
+                            .substringBefore(':')
+                            .trim()
+                            .ifBlank { text }
+                    }
+                    log.similarityScore < 0.75f &&
+                        !text.startsWith("[Quiz Miss", ignoreCase = true) &&
+                        (log.matchedLectureTitle == null ||
+                            log.matchedLectureTitle.startsWith(folderCategory.displayName, ignoreCase = true)) -> {
+                        text.take(70)
+                    }
+                    else -> null
+                }
+            }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(8)
     }
 
     suspend fun recordQuizMiss(
@@ -127,11 +169,13 @@ class GenerateUnitQuizUseCase @Inject constructor(
     private fun buildDeterministicUnitQuiz(
         subjectCode: String,
         folderCategory: FolderCategory,
-        notes: String
+        notes: String,
+        mode: UnitQuizMode,
+        weakTopics: List<String>
     ): List<UnitQuizQuestion> {
         val lower = notes.lowercase()
         val unitLabel = "${subjectCode} ${folderCategory.displayName}"
-        return when {
+        val baseQuestions = when {
             "big-o" in lower || "asymptotic" in lower -> listOf(
                 UnitQuizQuestion(
                     id = "offline-q1",
@@ -424,6 +468,80 @@ class GenerateUnitQuizUseCase @Inject constructor(
             )
             else -> buildCustomUnitVariedQuiz(subjectCode, folderCategory, unitLabel, notes)
         }
+
+        return when (mode) {
+            UnitQuizMode.QUICK_CHECK -> baseQuestions
+            UnitQuizMode.EXAM_SCENARIO -> baseQuestions.mapIndexed { idx, q ->
+                q.copy(
+                    id = "exam-${idx + 1}",
+                    question = if (q.question.startsWith("Exam Scenario", ignoreCase = true)) {
+                        q.question
+                    } else {
+                        "Exam Scenario ${idx + 1}: Under production load or worst-case inputs in $unitLabel — ${q.question.replaceFirstChar { it.lowercase() }}"
+                    }
+                )
+            }
+            UnitQuizMode.RETEST_WEAK_TOPICS -> {
+                if (weakTopics.isEmpty()) {
+                    baseQuestions
+                } else {
+                    buildWeakTopicRetestQuiz(
+                        unitLabel = unitLabel,
+                        weakTopics = weakTopics,
+                        baseQuestions = baseQuestions
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildWeakTopicRetestQuiz(
+        unitLabel: String,
+        weakTopics: List<String>,
+        baseQuestions: List<UnitQuizQuestion>
+    ): List<UnitQuizQuestion> {
+        val matchedFromBank = baseQuestions.filter { q ->
+            weakTopics.any { topic ->
+                q.concept.contains(topic, ignoreCase = true) ||
+                    topic.contains(q.concept, ignoreCase = true) ||
+                    q.question.contains(topic, ignoreCase = true)
+            }
+        }.mapIndexed { idx, q ->
+            q.copy(
+                id = "weak-bank-${idx + 1}",
+                question = "Weak-Topic Retest (${q.concept}): ${q.question}"
+            )
+        }.toMutableList()
+
+        weakTopics.forEachIndexed { idx, topic ->
+            val alreadyCovered = matchedFromBank.any {
+                it.concept.contains(topic, ignoreCase = true) ||
+                    it.question.contains(topic, ignoreCase = true)
+            }
+            if (!alreadyCovered && matchedFromBank.size < 5) {
+                val variantIdx = idx % 4
+                val correctText = "Verify the core invariant, boundary conditions, and asymptotic/runtime trade-offs of \"$topic\" using $unitLabel lecture examples."
+                val distractors = listOf(
+                    "Assume average-case intuition holds for \"$topic\" without checking edge cases",
+                    "Ignore \"$topic\" preconditions because runtime checks resolve mismatches automatically",
+                    "Replace \"$topic\" analysis with constant-factor micro-tweaks only"
+                )
+                val options = distractors.toMutableList().apply { add(variantIdx, correctText) }
+                matchedFromBank += UnitQuizQuestion(
+                    id = "weak-custom-${idx + 1}",
+                    question = "Targeted Retest on \"$topic\" ($unitLabel): You previously struggled or missed a check involving \"$topic\". What is the critical diagnostic insight?",
+                    options = options,
+                    correctOptionIndex = variantIdx,
+                    explanation = "Re-examining \"$topic\" through invariants and failure boundary cases closes the exact conceptual gap flagged in your query/quiz history.",
+                    concept = topic.take(40)
+                )
+            }
+        }
+
+        val padded = matchedFromBank + baseQuestions.filter { base ->
+            matchedFromBank.none { it.concept.equals(base.concept, ignoreCase = true) }
+        }
+        return padded.take(5)
     }
 
     private fun buildCustomUnitVariedQuiz(
@@ -542,9 +660,27 @@ class GenerateUnitQuizUseCase @Inject constructor(
         private fun buildQuizPrompt(
             subjectCode: String,
             folderCategory: FolderCategory,
-            notes: String
+            notes: String,
+            mode: UnitQuizMode,
+            weakTopics: List<String>
         ): String = buildString {
+            val modeDirective = when (mode) {
+                UnitQuizMode.QUICK_CHECK ->
+                    "MODE: Quick 5-Q Check — create crisp, balanced university-level conceptual and application MCQs across key unit topics."
+                UnitQuizMode.EXAM_SCENARIO ->
+                    "MODE: Exam Scenario Mode — every question MUST involve a multi-step engineering scenario, code/execution trace, failure-mode diagnosis, or asymptotic/architectural trade-off."
+                UnitQuizMode.RETEST_WEAK_TOPICS -> if (weakTopics.isNotEmpty()) {
+                    "MODE: Adaptive Weak-Topic Retest — prioritize diagnosing and testing the student's prior missed/low-confidence topics listed below from fresh conceptual angles."
+                } else {
+                    "MODE: Adaptive Diagnostic Retest — target the subtle misconceptions and tricky invariants in this unit that students most often miss."
+                }
+            }
             appendLine("Create exactly 5 challenging, university-exam-level conceptual and application/scenario MCQs for $subjectCode (${folderCategory.displayName}) grounded strictly in the lecture notes below.")
+            appendLine(modeDirective)
+            if (mode == UnitQuizMode.RETEST_WEAK_TOPICS && weakTopics.isNotEmpty()) {
+                appendLine("WEAK TOPICS TO TARGET (${weakTopics.size}):")
+                weakTopics.forEach { appendLine("- $it") }
+            }
             appendLine("Return ONLY a JSON array of 5 objects with these exact keys:")
             appendLine("""[{"id":"q1","question":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"...","concept":"Short 2-4 word topic name"}]""")
             appendLine("Strict Quality Rules:")

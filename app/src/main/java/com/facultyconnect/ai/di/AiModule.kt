@@ -18,6 +18,10 @@ object AiModule {
     fun provideGeminiApiKey(): String = BuildConfig.GEMINI_API_KEY
 
     @Provides
+    @Named("facultyInviteCode")
+    fun provideFacultyInviteCode(): String = BuildConfig.FACULTY_INVITE_CODE
+
+    @Provides
     @Singleton
     fun provideDefaultGenerativeModel(
         @Named("geminiApiKey") apiKey: String
