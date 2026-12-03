@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Graduation cap top diamond -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M54,35 L77,46 L54,57 L31,46 Z" />
+
+    <!-- Graduation cap lower band -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M39,51.5 L39,63 C39,66.5 45.7,70 54,70 C62.3,70 69,66.5 69,63 L69,51.5 L54,59 Z" />
+
+    <!-- Tassel stem & bob -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M73.5,48 L75.5,48 L75.5,64 L73.5,64 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M74.5,63 C72.8,63 71.5,64.3 71.5,66 C71.5,67.7 72.8,69 74.5,69 C76.2,69 77.5,67.7 77.5,66 C77.5,64.3 76.2,63 74.5,63 Z" />
+
+    <!-- AI 4-point sparkle accent -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M71,29 L73,34.5 L78.5,36.5 L73,38.5 L71,44 L69,38.5 L63.5,36.5 L69,34.5 Z" />
+</vector>

@@ -37,7 +37,8 @@ val TertiaryContainerDark = Color(0xFF78350F)
 val OnTertiaryContainerDark = Color(0xFFFEF3C7)
 
 // Status & badge colors
-val SuccessGreen = Color(0xFF16A34A)
+val SuccessGreen = Color(0xFF15803D)
+val SuccessGreenDark = Color(0xFF4ADE80)
 val WarningAmber = Color(0xFFEA580C)
 val DraftBadgePurple = Color(0xFF7C3AED)
 val DraftBadgeContainer = Color(0xFFEDE9FE)

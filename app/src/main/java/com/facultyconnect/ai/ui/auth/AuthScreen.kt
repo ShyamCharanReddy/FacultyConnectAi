@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -62,6 +63,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.facultyconnect.ai.BuildConfig
 import com.facultyconnect.ai.domain.model.UserRole
+import com.facultyconnect.ai.util.PrivacyHelper
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -70,6 +72,7 @@ fun AuthScreen(
     viewModel: AuthViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -259,7 +262,7 @@ fun AuthScreen(
                                 isError = state.facultyInviteError != null,
                                 supportingText = state.facultyInviteError?.let { { Text(it) } }
                                     ?: {
-                                        Text("Required for Faculty accounts unless signing up with a faculty domain email.")
+                                        Text("Required for Faculty account verification.")
                                     },
                                 singleLine = true,
                                 enabled = !state.isLoading,
@@ -372,6 +375,20 @@ fun AuthScreen(
                     }
                 }
             }
+        }
+
+        TextButton(
+            onClick = {
+                if (!PrivacyHelper.openPrivacyPolicy(context)) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Privacy Policy: ${PrivacyHelper.PRIVACY_POLICY_URL}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        ) {
+            Text("Privacy Policy & Data Handling")
         }
     }
 }

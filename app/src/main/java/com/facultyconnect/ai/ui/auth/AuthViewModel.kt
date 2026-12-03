@@ -96,6 +96,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun fillDemoStudent() {
+        if (!com.facultyconnect.ai.BuildConfig.DEBUG) return
         _uiState.update {
             it.copy(
                 mode = AuthMode.LOGIN,
@@ -109,6 +110,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun fillDemoFaculty() {
+        if (!com.facultyconnect.ai.BuildConfig.DEBUG) return
         _uiState.update {
             it.copy(
                 mode = AuthMode.LOGIN,
@@ -231,14 +233,9 @@ class AuthViewModel @Inject constructor(
             "Course code is required"
         } else null
 
-        val domain = cleanEmail.lowercase().substringAfter('@', "")
-        val isFacultyDomain = domain.startsWith("faculty.") ||
-            domain.contains(".faculty.") ||
-            (domain.endsWith(".edu.in") && domain.contains("faculty"))
         val facultyInviteError = if (
             state.mode == AuthMode.SIGN_UP &&
             state.selectedRole == UserRole.FACULTY &&
-            !isFacultyDomain &&
             state.facultyInviteCode.isBlank()
         ) {
             "Valid institutional Faculty Invite Code required"

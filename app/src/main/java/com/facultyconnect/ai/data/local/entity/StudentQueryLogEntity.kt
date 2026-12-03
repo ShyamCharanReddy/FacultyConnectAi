@@ -8,6 +8,7 @@ data class StudentQueryLogEntity(
     @PrimaryKey val id: String,
     val subjectCode: String,
     val studentName: String,
+    val authorId: String? = null,
     val queryText: String,
     val matchedLectureTitle: String?,
     val similarityScore: Float,

@@ -9,16 +9,22 @@ object VectorUtils {
      */
     fun cosineSimilarity(vectorA: FloatArray, vectorB: FloatArray): Float {
         if (vectorA.size != vectorB.size || vectorA.isEmpty()) return 0.0f
-        var dotProduct = 0.0f
-        var normA = 0.0f
-        var normB = 0.0f
+        var dotProduct = 0.0
+        var normA = 0.0
+        var normB = 0.0
         for (i in vectorA.indices) {
-            dotProduct += vectorA[i] * vectorB[i]
-            normA += vectorA[i] * vectorA[i]
-            normB += vectorB[i] * vectorB[i]
+            val a = vectorA[i]
+            val b = vectorB[i]
+            if (!a.isFinite() || !b.isFinite()) return 0.0f
+            val ad = a.toDouble()
+            val bd = b.toDouble()
+            dotProduct += ad * bd
+            normA += ad * ad
+            normB += bd * bd
         }
-        val denominator = sqrt(normA.toDouble()) * sqrt(normB.toDouble())
-        return if (denominator == 0.0) 0.0f else (dotProduct / denominator).toFloat()
+        val denominator = sqrt(normA) * sqrt(normB)
+        if (denominator <= 0.0 || !denominator.isFinite()) return 0.0f
+        return (dotProduct / denominator).toFloat().coerceIn(-1.0f, 1.0f)
     }
 
     /**
@@ -26,18 +32,22 @@ object VectorUtils {
      */
     fun cosineSimilarity(vectorA: List<Float>, vectorB: List<Float>): Float {
         if (vectorA.size != vectorB.size || vectorA.isEmpty()) return 0.0f
-        var dotProduct = 0.0f
-        var normA = 0.0f
-        var normB = 0.0f
+        var dotProduct = 0.0
+        var normA = 0.0
+        var normB = 0.0
         for (i in vectorA.indices) {
             val a = vectorA[i]
             val b = vectorB[i]
-            dotProduct += a * b
-            normA += a * a
-            normB += b * b
+            if (!a.isFinite() || !b.isFinite()) return 0.0f
+            val ad = a.toDouble()
+            val bd = b.toDouble()
+            dotProduct += ad * bd
+            normA += ad * ad
+            normB += bd * bd
         }
-        val denominator = sqrt(normA.toDouble()) * sqrt(normB.toDouble())
-        return if (denominator == 0.0) 0.0f else (dotProduct / denominator).toFloat()
+        val denominator = sqrt(normA) * sqrt(normB)
+        if (denominator <= 0.0 || !denominator.isFinite()) return 0.0f
+        return (dotProduct / denominator).toFloat().coerceIn(-1.0f, 1.0f)
     }
 
     /**

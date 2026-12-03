@@ -2,9 +2,15 @@ package com.facultyconnect.ai.domain.repository
 
 import com.facultyconnect.ai.domain.model.LectureChunk
 
+object EmbeddingSpaces {
+    const val REMOTE_GEMINI = "gemini-embed-004"
+    const val LOCAL_TRIGRAM = "local-trigram-v1"
+}
+
 data class EmbeddingResult(
     val vector: List<Float>,
-    val isRemote: Boolean
+    val isRemote: Boolean,
+    val space: String = if (isRemote) EmbeddingSpaces.REMOTE_GEMINI else EmbeddingSpaces.LOCAL_TRIGRAM
 )
 
 data class GeneratedTextResult(
@@ -15,6 +21,11 @@ data class GeneratedTextResult(
 interface AiRepository {
     val isApiKeyConfigured: Boolean
     suspend fun embedText(text: String, isDocument: Boolean = false): EmbeddingResult
+    suspend fun embedForSpace(
+        text: String,
+        expectRemote: Boolean,
+        isDocument: Boolean = false
+    ): EmbeddingResult = embedText(text, isDocument)
     suspend fun tryRemoteEmbedOnly(text: String, isDocument: Boolean = false): List<Float>?
     suspend fun generateAcademicFirstDraft(
         questionTitle: String,

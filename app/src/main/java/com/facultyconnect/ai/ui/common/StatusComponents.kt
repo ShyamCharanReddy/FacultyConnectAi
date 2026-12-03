@@ -44,8 +44,8 @@ import com.facultyconnect.ai.domain.model.QuestionStatus
 import com.facultyconnect.ai.domain.repository.ScoredLectureChunk
 import com.facultyconnect.ai.ui.theme.DraftBadgeContainer
 import com.facultyconnect.ai.ui.theme.DraftBadgePurple
-import com.facultyconnect.ai.ui.theme.SuccessGreen
 import com.facultyconnect.ai.ui.theme.WarningAmber
+import com.facultyconnect.ai.ui.theme.successStatusColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,21 +60,24 @@ fun QuestionStatusBadge(
         QuestionStatus.PENDING_REVIEW -> BadgeStyle(
             label = "Needs Review",
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = WarningAmber,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
             icon = Icons.Default.Schedule
         )
         QuestionStatus.AI_DRAFT_READY -> BadgeStyle(
             label = "AI Draft Ready",
-            containerColor = DraftBadgeContainer,
-            contentColor = DraftBadgePurple,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             icon = Icons.Default.AutoAwesome
         )
-        QuestionStatus.RESOLVED -> BadgeStyle(
-            label = "Resolved",
-            containerColor = SuccessGreen.copy(alpha = 0.14f),
-            contentColor = SuccessGreen,
-            icon = Icons.Default.CheckCircle
-        )
+        QuestionStatus.RESOLVED -> {
+            val green = successStatusColor()
+            BadgeStyle(
+                label = "Resolved",
+                containerColor = green.copy(alpha = 0.16f),
+                contentColor = green,
+                icon = Icons.Default.CheckCircle
+            )
+        }
     }
 
     Surface(
@@ -114,8 +117,17 @@ fun AnswerAuthenticityBadge(
     } else {
         "Faculty Approved"
     }
-    val containerColor = if (isPendingAiDraft) DraftBadgeContainer else SuccessGreen.copy(alpha = 0.14f)
-    val contentColor = if (isPendingAiDraft) DraftBadgePurple else SuccessGreen
+    val green = successStatusColor()
+    val containerColor = if (isPendingAiDraft) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        green.copy(alpha = 0.16f)
+    }
+    val contentColor = if (isPendingAiDraft) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        green
+    }
     val icon = if (isPendingAiDraft) Icons.Default.AutoAwesome else Icons.Default.CheckCircle
 
     Surface(
@@ -146,8 +158,8 @@ fun AnswerAuthenticityBadge(
 
 @Composable
 fun LoadingStateView(
-    message: String = "Loading...",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    message: String = "Loading..."
 ) {
     Box(
         modifier = modifier.fillMaxSize(),
@@ -170,8 +182,8 @@ fun LoadingStateView(
 @Composable
 fun ErrorStateView(
     message: String,
-    onRetry: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null
 ) {
     Box(
         modifier = modifier
@@ -208,8 +220,8 @@ fun ErrorStateView(
 fun ExpandableLectureContextCard(
     title: String,
     chunks: List<ScoredLectureChunk>,
-    emptyMessage: String = "No lecture excerpts matched this query.",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emptyMessage: String = "No lecture excerpts matched this query."
 ) {
     var expanded by remember { mutableStateOf(false) }
 

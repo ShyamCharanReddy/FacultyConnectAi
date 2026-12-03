@@ -6,6 +6,7 @@ import com.facultyconnect.ai.data.local.entity.toDomain
 import com.facultyconnect.ai.data.local.entity.toEntity
 import com.facultyconnect.ai.domain.model.LectureChunk
 import com.facultyconnect.ai.domain.repository.AiRepository
+import com.facultyconnect.ai.domain.repository.EmbeddingSpaces
 import com.facultyconnect.ai.domain.repository.LectureRepository
 import com.facultyconnect.ai.domain.repository.ScoredLectureChunk
 import com.facultyconnect.ai.util.ChunkingUtils
@@ -58,14 +59,15 @@ class LectureRepositoryImpl @Inject constructor(
 
         val lectureChunks = textChunks.map { chunk ->
             val embeddingText = "$lectureTitle\n${chunk.text}"
-            val embedding = aiRepository.embedText(embeddingText, isDocument = true).vector
+            val embedResult = aiRepository.embedText(embeddingText, isDocument = true)
             LectureChunk(
                 id = "${courseCode.lowercase()}-${UUID.randomUUID()}",
                 courseCode = courseCode,
                 lectureTitle = lectureTitle,
                 content = chunk.text,
-                embedding = embedding,
-                materialId = materialId
+                embedding = embedResult.vector,
+                materialId = materialId,
+                embeddingSpace = embedResult.space
             )
         }
 
@@ -86,6 +88,20 @@ class LectureRepositoryImpl @Inject constructor(
         queryEmbedding: List<Float>,
         courseCode: String,
         topK: Int
+    ): List<ScoredLectureChunk> = searchRelevantChunksInSpace(
+        queryEmbedding = queryEmbedding,
+        querySpace = EmbeddingSpaces.LOCAL_TRIGRAM,
+        fallbackOfflineQueryEmbedding = null,
+        courseCode = courseCode,
+        topK = topK
+    )
+
+    override suspend fun searchRelevantChunksInSpace(
+        queryEmbedding: List<Float>,
+        querySpace: String,
+        fallbackOfflineQueryEmbedding: List<Float>?,
+        courseCode: String,
+        topK: Int
     ): List<ScoredLectureChunk> {
         databaseSeeder.ensureSeeded()
         if (queryEmbedding.isEmpty()) return emptyList()
@@ -99,9 +115,29 @@ class LectureRepositoryImpl @Inject constructor(
         }.map { it.toDomain() }
 
         return chunks
-            .map { chunk ->
-                val similarity = VectorUtils.cosineSimilarity(queryEmbedding, chunk.embedding)
-                ScoredLectureChunk(chunk = chunk, score = similarity)
+            .mapNotNull { chunk ->
+                val similarity = when {
+                    chunk.embeddingSpace == querySpace ->
+                        VectorUtils.cosineSimilarity(queryEmbedding, chunk.embedding)
+                    querySpace == EmbeddingSpaces.LOCAL_TRIGRAM -> {
+                        val offlineChunkVec = VectorUtils.generateDeterministicEmbedding(
+                            "${chunk.lectureTitle}\n${chunk.content}"
+                        )
+                        VectorUtils.cosineSimilarity(queryEmbedding, offlineChunkVec)
+                    }
+                    fallbackOfflineQueryEmbedding != null -> {
+                        val offlineChunkVec = if (chunk.embeddingSpace == EmbeddingSpaces.LOCAL_TRIGRAM &&
+                            chunk.embedding.isNotEmpty()
+                        ) {
+                            chunk.embedding
+                        } else {
+                            VectorUtils.generateDeterministicEmbedding("${chunk.lectureTitle}\n${chunk.content}")
+                        }
+                        VectorUtils.cosineSimilarity(fallbackOfflineQueryEmbedding, offlineChunkVec)
+                    }
+                    else -> null
+                }
+                similarity?.let { ScoredLectureChunk(chunk = chunk, score = it) }
             }
             .sortedByDescending { it.score }
             .take(topK)
@@ -115,7 +151,7 @@ class LectureRepositoryImpl @Inject constructor(
         val seedChunks = lectureChunkDao.getAllChunks().filter { it.id.startsWith("seed-chunk-") }
         for (chunk in seedChunks) {
             val remoteVector = embedFn("${chunk.lectureTitle}\n${chunk.content}") ?: return
-            lectureChunkDao.updateChunkEmbedding(chunk.id, remoteVector)
+            lectureChunkDao.updateChunkEmbedding(chunk.id, remoteVector, EmbeddingSpaces.REMOTE_GEMINI)
         }
     }
 }

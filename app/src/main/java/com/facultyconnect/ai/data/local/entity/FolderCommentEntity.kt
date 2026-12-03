@@ -11,6 +11,7 @@ data class FolderCommentEntity(
     val subjectCode: String,
     val folderCategory: String,
     val authorName: String,
+    val authorId: String? = null,
     val authorRole: String, // "STUDENT" | "FACULTY"
     val messageText: String,
     val imageUri: String? = null,
@@ -22,6 +23,7 @@ fun FolderCommentEntity.toDomain(): FolderComment = FolderComment(
     subjectCode = subjectCode,
     folderCategory = folderCategory,
     authorName = authorName,
+    authorId = authorId,
     authorRole = UserRole.entries.firstOrNull { it.name == authorRole } ?: UserRole.STUDENT,
     messageText = messageText,
     imageUri = imageUri,
@@ -33,6 +35,7 @@ fun FolderComment.toEntity(): FolderCommentEntity = FolderCommentEntity(
     subjectCode = subjectCode,
     folderCategory = folderCategory,
     authorName = authorName,
+    authorId = authorId,
     authorRole = authorRole.name,
     messageText = messageText,
     imageUri = imageUri,

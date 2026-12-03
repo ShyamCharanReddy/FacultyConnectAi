@@ -3,6 +3,7 @@ package com.facultyconnect.ai.ui.common
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -47,9 +48,9 @@ fun SubjectSelectorBar(
     subjects: List<Subject>,
     selectedSubjectCode: String,
     onSelectSubject: (String) -> Unit,
+    modifier: Modifier = Modifier,
     onAddSubjectClick: (() -> Unit)? = null,
-    onDeleteSubjectClick: ((Subject) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onDeleteSubjectClick: ((Subject) -> Unit)? = null
 ) {
     val activeSubject = subjects.firstOrNull { it.code == selectedSubjectCode }
 
@@ -160,64 +161,67 @@ fun FolderCategoryGrid(
             }
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            maxItemsInEachRow = 3
-        ) {
-            FolderCategory.entries.forEach { folder ->
-                val isSelected = selectedFolder == folder
-                val count = folderCounts[folder] ?: 0
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable {
-                            onSelectFolder(if (isSelected) null else folder)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth < 380.dp) 2 else 3
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                maxItemsInEachRow = columns
+            ) {
+                FolderCategory.entries.forEach { folder ->
+                    val isSelected = selectedFolder == folder
+                    val count = folderCounts[folder] ?: 0
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onSelectFolder(if (isSelected) null else folder)
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    },
-                    border = if (isSelected) {
-                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                    } else {
-                        null
-                    }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        border = if (isSelected) {
+                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        }
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isSelected) Icons.Default.FolderOpen else Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = folder.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
-                                text = folder.displayName,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = if (count == 1) "1 file" else "$count files",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(
-                            text = if (count == 1) "1 file" else "$count files",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -232,10 +236,10 @@ fun FileExtensionBadge(
 ) {
     val cleanExt = extension.uppercase().ifBlank { "FILE" }
     val (bg, fg) = when (cleanExt) {
-        "PPTX", "PPT" -> MaterialTheme.colorScheme.tertiaryContainer to WarningAmber
-        "PDF" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
-        "DOCX", "DOC" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
-        else -> DraftBadgeContainer to DraftBadgePurple
+        "PPTX", "PPT" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        "PDF" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        "DOCX", "DOC" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
     Surface(
         modifier = modifier,

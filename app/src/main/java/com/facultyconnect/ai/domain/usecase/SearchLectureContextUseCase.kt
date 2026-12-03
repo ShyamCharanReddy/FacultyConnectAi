@@ -1,6 +1,7 @@
 package com.facultyconnect.ai.domain.usecase
 
 import com.facultyconnect.ai.domain.repository.AiRepository
+import com.facultyconnect.ai.domain.repository.EmbeddingSpaces
 import com.facultyconnect.ai.domain.repository.LectureRepository
 import com.facultyconnect.ai.domain.repository.ScoredLectureChunk
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
@@ -19,17 +20,34 @@ class SearchLectureContextUseCase @Inject constructor(
         queryText: String,
         courseCode: String = "CS101",
         topK: Int = DEFAULT_TOP_K,
-        precomputedEmbedding: List<Float>? = null
+        precomputedEmbedding: List<Float>? = null,
+        precomputedSpace: String? = null
     ): List<ScoredLectureChunk> {
         if (queryText.isBlank() && precomputedEmbedding.isNullOrEmpty()) return emptyList()
 
         seedSynchronizer.ensureReady()
 
-        val queryEmbedding = precomputedEmbedding
-            ?: aiRepository.embedText(queryText, isDocument = false).vector
+        val resolvedVector: List<Float>
+        val resolvedSpace: String
+        if (precomputedEmbedding != null) {
+            resolvedVector = precomputedEmbedding
+            resolvedSpace = precomputedSpace ?: EmbeddingSpaces.REMOTE_GEMINI
+        } else {
+            val embedResult = aiRepository.embedText(queryText, isDocument = false)
+            resolvedVector = embedResult.vector
+            resolvedSpace = embedResult.space
+        }
 
-        return lectureRepository.searchRelevantChunks(
-            queryEmbedding = queryEmbedding,
+        val offlineFallbackQuery = if (resolvedSpace == EmbeddingSpaces.REMOTE_GEMINI && queryText.isNotBlank()) {
+            aiRepository.embedForSpace(queryText, expectRemote = false, isDocument = false).vector
+        } else {
+            null
+        }
+
+        return lectureRepository.searchRelevantChunksInSpace(
+            queryEmbedding = resolvedVector,
+            querySpace = resolvedSpace,
+            fallbackOfflineQueryEmbedding = offlineFallbackQuery,
             courseCode = courseCode,
             topK = topK
         )

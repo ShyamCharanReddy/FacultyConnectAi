@@ -8,6 +8,7 @@ import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.QueryLogRepository
 import com.facultyconnect.ai.domain.repository.QuestionRepository
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
+import com.facultyconnect.ai.util.runSuspendCatching
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -26,7 +27,7 @@ class GenerateStruggleReportUseCase @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend operator fun invoke(subjectCode: String = "CS101"): Result<StruggleReport> = runCatching {
+    suspend operator fun invoke(subjectCode: String = "CS101"): Result<StruggleReport> = runSuspendCatching {
         seedSynchronizer.ensureReady()
 
         val cleanSubject = subjectCode.trim().uppercase().ifBlank { "CS101" }
@@ -67,7 +68,7 @@ class GenerateStruggleReportUseCase @Inject constructor(
         })
 
         if (entries.isEmpty() || !aiRepository.isApiKeyConfigured) {
-            return@runCatching statisticalFallback
+            return@runSuspendCatching statisticalFallback
         }
 
         val systemPrompt = """
@@ -112,7 +113,7 @@ class GenerateStruggleReportUseCase @Inject constructor(
                 totalQueries = entries.size,
                 fallback = statisticalFallback
             )
-            if (parsed != null) return@runCatching parsed
+            if (parsed != null) return@runSuspendCatching parsed
         }
 
         statisticalFallback

@@ -5,6 +5,7 @@ data class FolderComment(
     val subjectCode: String,
     val folderCategory: String, // "ALL" or FolderCategory.name
     val authorName: String,
+    val authorId: String? = null,
     val authorRole: UserRole,
     val messageText: String,
     val imageUri: String? = null,

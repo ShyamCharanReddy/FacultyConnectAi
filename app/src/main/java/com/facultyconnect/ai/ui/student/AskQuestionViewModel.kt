@@ -20,6 +20,7 @@ import com.facultyconnect.ai.domain.usecase.SearchLectureContextUseCase
 import com.facultyconnect.ai.ui.common.UiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -90,6 +92,7 @@ class AskQuestionViewModel @Inject constructor(
     private var lastLoggedDebounceQuery: String = ""
 
     private val formState = MutableStateFlow(FormDraftState())
+    private val retryTrigger = MutableStateFlow(0)
     private val _events = MutableSharedFlow<AskQuestionEvent>()
     val events: SharedFlow<AskQuestionEvent> = _events.asSharedFlow()
 
@@ -121,29 +124,32 @@ class AskQuestionViewModel @Inject constructor(
         FeedSnapshot(subjects, items, courseChunksCount, activeCourse)
     }
 
-    val uiState: StateFlow<UiState<AskQuestionData>> = combine(
-        feedFlow,
-        formState
-    ) { snapshot, form ->
-        val visibleDuplicate = form.duplicateMatch?.takeIf {
-            it.matchedQuestion.id != form.dismissedQuestionId
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<UiState<AskQuestionData>> = retryTrigger.flatMapLatest {
+        combine(
+            feedFlow,
+            formState
+        ) { snapshot, form ->
+            val visibleDuplicate = form.duplicateMatch?.takeIf {
+                it.matchedQuestion.id != form.dismissedQuestionId
+            }
+            UiState.Success(
+                AskQuestionData(
+                    subjects = snapshot.subjects,
+                    courseCode = snapshot.activeCourse,
+                    title = form.title,
+                    body = form.body,
+                    duplicateMatch = visibleDuplicate,
+                    isCheckingDuplicate = form.isCheckingDuplicate,
+                    isSubmitting = form.isSubmitting,
+                    recentQuestions = snapshot.items,
+                    indexedChunksCount = snapshot.courseChunksCount,
+                    isApiKeyConfigured = aiRepository.isApiKeyConfigured
+                )
+            ) as UiState<AskQuestionData>
+        }.catch { error ->
+            emit(UiState.Error(error.message ?: "Failed to load questions"))
         }
-        UiState.Success(
-            AskQuestionData(
-                subjects = snapshot.subjects,
-                courseCode = snapshot.activeCourse,
-                title = form.title,
-                body = form.body,
-                duplicateMatch = visibleDuplicate,
-                isCheckingDuplicate = form.isCheckingDuplicate,
-                isSubmitting = form.isSubmitting,
-                recentQuestions = snapshot.items,
-                indexedChunksCount = snapshot.courseChunksCount,
-                isApiKeyConfigured = aiRepository.isApiKeyConfigured
-            )
-        ) as UiState<AskQuestionData>
-    }.catch { error ->
-        emit(UiState.Error(error.message ?: "Failed to load questions"))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -151,10 +157,20 @@ class AskQuestionViewModel @Inject constructor(
     )
 
     init {
-        viewModelScope.launch {
-            seedSynchronizer.ensureReady()
-        }
+        ensureSeedSafe()
         observeDebouncedDuplicateCheck()
+    }
+
+    private fun ensureSeedSafe() {
+        viewModelScope.launch {
+            try {
+                seedSynchronizer.ensureReady()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI reactive from Room cache if initial seed/upgrade throws offline.
+            }
+        }
     }
 
     private fun observeDebouncedDuplicateCheck() {
@@ -256,32 +272,34 @@ class AskQuestionViewModel @Inject constructor(
                 return@launch
             }
             formState.update { it.copy(isSubmitting = true) }
-            val currentUser = authRepository.currentUserFlow.firstOrNull()
-            val authorName = currentUser?.fullName?.takeIf { it.isNotBlank() } ?: "Student"
-            val result = generateAiFirstDraftUseCase(
-                courseCode = activeCourse,
-                title = snapshot.title,
-                body = snapshot.body,
-                authorName = authorName
-            )
-            result.onSuccess { createdQuestion ->
-                formState.value = FormDraftState()
-                _events.emit(AskQuestionEvent.NavigateToQuestion(createdQuestion.id))
-            }.onFailure { error ->
-                formState.update { it.copy(isSubmitting = false) }
-                _events.emit(
-                    AskQuestionEvent.ShowMessage(
-                        error.message ?: "Unable to submit question right now."
-                    )
+            try {
+                val currentUser = authRepository.currentUserFlow.firstOrNull()
+                val authorName = currentUser?.fullName?.takeIf { it.isNotBlank() } ?: "Student"
+                val result = generateAiFirstDraftUseCase(
+                    courseCode = activeCourse,
+                    title = snapshot.title,
+                    body = snapshot.body,
+                    authorName = authorName
                 )
+                result.onSuccess { createdQuestion ->
+                    formState.value = FormDraftState()
+                    _events.emit(AskQuestionEvent.NavigateToQuestion(createdQuestion.id))
+                }.onFailure { error ->
+                    _events.emit(
+                        AskQuestionEvent.ShowMessage(
+                            error.message ?: "Unable to submit question right now."
+                        )
+                    )
+                }
+            } finally {
+                formState.update { it.copy(isSubmitting = false) }
             }
         }
     }
 
     fun retry() {
-        viewModelScope.launch {
-            seedSynchronizer.ensureReady()
-        }
+        ensureSeedSafe()
+        retryTrigger.value++
     }
 
     companion object {

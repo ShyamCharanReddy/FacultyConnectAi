@@ -3,6 +3,7 @@ package com.facultyconnect.ai.di
 import com.facultyconnect.ai.BuildConfig
 import com.facultyconnect.ai.data.remote.GeminiEmbeddingApi
 import com.facultyconnect.ai.data.remote.GeminiProxyApi
+import com.facultyconnect.ai.data.remote.SupabaseAccountApi
 import com.facultyconnect.ai.data.remote.SupabaseAuthApi
 import com.facultyconnect.ai.data.remote.SupabaseRestApi
 import com.facultyconnect.ai.data.repository.SupabaseSyncRepositoryImpl
@@ -125,5 +126,13 @@ object NetworkModule {
         @Named("supabaseRetrofit") retrofit: Retrofit
     ): GeminiProxyApi {
         return retrofit.create(GeminiProxyApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideSupabaseAccountApi(
+        @Named("supabaseRetrofit") retrofit: Retrofit
+    ): SupabaseAccountApi {
+        return retrofit.create(SupabaseAccountApi::class.java)
     }
 }

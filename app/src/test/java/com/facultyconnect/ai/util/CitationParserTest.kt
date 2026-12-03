@@ -33,4 +33,15 @@ class CitationParserTest {
         assertNull(parsed.folderCategory)
         assertEquals("AVL_Trees_Notes.md", parsed.materialTitle)
     }
+
+    @Test
+    fun `3-segment label whose first segment is not a subject code preserves fallbackSubjectCode`() {
+        val parsed = CitationParser.parse(
+            label = "Unit 1 • Sorting • Intro Slides.pptx",
+            fallbackSubjectCode = "CS101"
+        )!!
+        assertEquals("CS101", parsed.subjectCode)
+        assertEquals(FolderCategory.UNIT_1, parsed.folderCategory)
+        assertEquals("Sorting • Intro Slides.pptx", parsed.materialTitle)
+    }
 }

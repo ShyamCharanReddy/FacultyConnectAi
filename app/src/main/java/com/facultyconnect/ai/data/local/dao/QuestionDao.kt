@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import com.facultyconnect.ai.data.local.entity.QuestionEntity
 import com.facultyconnect.ai.domain.model.QuestionStatus
 import kotlinx.coroutines.flow.Flow
@@ -44,7 +45,7 @@ interface QuestionDao {
     )
     suspend fun getAllAnsweredQuestions(): List<QuestionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertQuestion(question: QuestionEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -53,8 +54,11 @@ interface QuestionDao {
     @Query("UPDATE questions SET status = :status WHERE id = :questionId")
     suspend fun updateQuestionStatus(questionId: String, status: QuestionStatus)
 
-    @Query("UPDATE questions SET embedding = :embedding WHERE id = :questionId")
-    suspend fun updateQuestionEmbedding(questionId: String, embedding: List<Float>)
+    @Query("UPDATE questions SET embedding = :embedding, embeddingSpace = :embeddingSpace WHERE id = :questionId")
+    suspend fun updateQuestionEmbedding(questionId: String, embedding: List<Float>, embeddingSpace: String)
+
+    @Query("DELETE FROM questions WHERE id = :questionId")
+    suspend fun deleteQuestionById(questionId: String)
 
     @Query("SELECT COUNT(*) FROM questions")
     suspend fun countQuestions(): Int

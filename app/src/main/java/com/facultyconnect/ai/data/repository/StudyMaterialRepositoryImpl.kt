@@ -10,6 +10,7 @@ import com.facultyconnect.ai.domain.repository.LectureRepository
 import com.facultyconnect.ai.domain.repository.StudyMaterialRepository
 import com.facultyconnect.ai.domain.repository.SupabaseSyncRepository
 import com.facultyconnect.ai.util.MaterialExportHelper
+import com.facultyconnect.ai.util.runSuspendCatching
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -78,7 +79,7 @@ class StudyMaterialRepositoryImpl @Inject constructor(
         localUri: String?,
         fileSizeLabel: String,
         uploadedBy: String
-    ): Result<StudyMaterial> = runCatching {
+    ): Result<StudyMaterial> = runSuspendCatching {
         databaseSeeder.ensureSeeded()
 
         val cleanCode = subjectCode.trim().uppercase()
@@ -149,7 +150,7 @@ class StudyMaterialRepositoryImpl @Inject constructor(
         contentBody: String,
         localUri: String?,
         fileSizeLabel: String
-    ): Result<StudyMaterial> = runCatching {
+    ): Result<StudyMaterial> = runSuspendCatching {
         databaseSeeder.ensureSeeded()
         val existing = studyMaterialDao.getMaterialById(materialId)?.toDomain()
             ?: throw IllegalArgumentException("Study material not found.")
@@ -187,15 +188,20 @@ class StudyMaterialRepositoryImpl @Inject constructor(
         updated
     }
 
-    override suspend fun deleteMaterial(materialId: String): Result<Unit> = runCatching {
+    override suspend fun deleteMaterial(materialId: String): Result<Unit> = runSuspendCatching {
         databaseSeeder.ensureSeeded()
+        val existing = studyMaterialDao.getMaterialById(materialId)
         studyMaterialDao.deleteMaterialById(materialId)
         lectureRepository.deleteChunksByMaterialId(materialId)
-        supabaseSyncRepository.deleteRemoteStudyMaterial(materialId)
+        supabaseSyncRepository.deleteRemoteStudyMaterial(materialId, existing?.fileName)
     }
 
     override suspend fun markDownloaded(materialId: String) {
         studyMaterialDao.updateDownloadedState(materialId, downloaded = true)
+    }
+
+    override suspend fun downloadRemoteMaterialBytes(material: StudyMaterial): ByteArray? {
+        return supabaseSyncRepository.downloadRemoteMaterialBytes(material)
     }
 
     override suspend fun ensureSeeded() {

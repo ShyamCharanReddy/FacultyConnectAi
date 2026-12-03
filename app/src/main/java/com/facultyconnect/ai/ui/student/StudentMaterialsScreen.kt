@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +74,7 @@ import com.facultyconnect.ai.ui.common.SubjectSelectorBar
 import com.facultyconnect.ai.ui.common.UiState
 import com.facultyconnect.ai.ui.common.formatTimestamp
 import com.facultyconnect.ai.ui.common.materialFileIcon
-import com.facultyconnect.ai.ui.theme.SuccessGreen
+import com.facultyconnect.ai.ui.theme.successStatusColor
 import com.facultyconnect.ai.util.MaterialExportHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -96,12 +97,13 @@ fun StudentMaterialsScreen(
     val scope = rememberCoroutineScope()
     var previewMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingDownloadAfterPermission by remember { mutableStateOf<StudyMaterial?>(null) }
+    var consumedCitationKey by rememberSaveable { mutableStateOf("") }
+    var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(initialSubjectCode, initialFolderCategory, initialMaterialTitle) {
-        if (!initialSubjectCode.isNullOrBlank() ||
-            !initialFolderCategory.isNullOrBlank() ||
-            !initialMaterialTitle.isNullOrBlank()
-        ) {
+    val citationKey = "${initialSubjectCode.orEmpty()}|${initialFolderCategory.orEmpty()}|${initialMaterialTitle.orEmpty()}"
+    LaunchedEffect(citationKey) {
+        if (citationKey != "||" && citationKey != consumedCitationKey) {
+            consumedCitationKey = citationKey
             viewModel.applyCitedNavigation(
                 subjectCode = initialSubjectCode,
                 folderCategoryName = initialFolderCategory,
@@ -118,12 +120,22 @@ fun StudentMaterialsScreen(
 
     fun executeDownload(material: StudyMaterial) {
         scope.launch {
+            val remoteBytes = if (material.localUri?.startsWith("http", ignoreCase = true) == true) {
+                withContext(Dispatchers.IO) {
+                    viewModel.fetchRemoteMaterialBytes(material)
+                }
+            } else {
+                null
+            }
             val downloadOutcome = withContext(Dispatchers.IO) {
-                MaterialExportHelper.saveMaterialToDownloads(context, material)
+                MaterialExportHelper.saveMaterialToDownloads(context, material, remoteBytes)
             }
             downloadOutcome
                 .onSuccess { result ->
                     viewModel.markDownloaded(material.id)
+                    if (previewMaterial?.id == material.id) {
+                        previewMaterial = previewMaterial?.copy(isDownloaded = true)
+                    }
                     MaterialExportHelper.postDownloadNotification(
                         context = context,
                         fileName = material.fileName,
@@ -131,8 +143,17 @@ fun StudentMaterialsScreen(
                         fileUri = result.uri,
                         mimeType = result.mimeType
                     )
+                    val hasNotifPerm = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val savedMsg = if (hasNotifPerm) {
+                        "Saved to ${result.displayPath}"
+                    } else {
+                        "Saved to ${result.displayPath} (enable notifications in Settings for download alerts)"
+                    }
                     val outcome = snackbarHostState.showSnackbar(
-                        message = "Saved to ${result.displayPath}",
+                        message = savedMsg,
                         actionLabel = "Open / Locate",
                         duration = SnackbarDuration.Long
                     )
@@ -166,11 +187,12 @@ fun StudentMaterialsScreen(
             context,
             Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasNotifPerm) {
+        if (hasNotifPerm || hasPromptedNotificationPermission) {
+            executeDownload(material)
+        } else {
+            hasPromptedNotificationPermission = true
             pendingDownloadAfterPermission = material
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            executeDownload(material)
         }
     }
 
@@ -278,15 +300,16 @@ fun StudentMaterialsScreen(
                                     )
                                     val bestScore = data.bestQuizScores[activeUnitFolder]
                                     if (bestScore != null) {
+                                        val green = successStatusColor()
                                         Surface(
                                             shape = RoundedCornerShape(50),
-                                            color = SuccessGreen.copy(alpha = 0.14f)
+                                            color = green.copy(alpha = 0.14f)
                                         ) {
                                             Text(
                                                 text = "Best: $bestScore/5",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = SuccessGreen,
+                                                color = green,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
@@ -352,7 +375,6 @@ fun StudentMaterialsScreen(
                     onDismiss = { previewMaterial = null },
                     onDownloadClick = {
                         triggerDownload(material)
-                        previewMaterial = material.copy(isDownloaded = true)
                     }
                 )
             }
@@ -428,9 +450,10 @@ private fun StudentMaterialCard(
                         )
                     }
                     if (material.isDownloaded) {
+                        val green = successStatusColor()
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = SuccessGreen.copy(alpha = 0.14f)
+                            color = green.copy(alpha = 0.14f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -440,13 +463,13 @@ private fun StudentMaterialCard(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = SuccessGreen,
+                                    tint = green,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
                                     text = "Downloaded",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SuccessGreen,
+                                    color = green,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -493,7 +516,6 @@ private fun MaterialPreviewBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
@@ -526,7 +548,8 @@ private fun MaterialPreviewBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 120.dp, max = 260.dp)
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(

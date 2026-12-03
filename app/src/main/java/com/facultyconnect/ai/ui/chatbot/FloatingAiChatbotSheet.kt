@@ -9,9 +9,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,7 +85,6 @@ fun FloatingAiChatbotSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
@@ -98,6 +96,7 @@ fun FloatingAiChatbotSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -109,7 +108,9 @@ fun FloatingAiChatbotSheet(
                     Text(
                         text = "FacultyConnect AI Assistant",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
                 TextButton(onClick = viewModel::clearChat) {
@@ -149,7 +150,8 @@ fun FloatingAiChatbotSheet(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp),
+                    .weight(1f, fill = false)
+                    .heightIn(min = 140.dp, max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {

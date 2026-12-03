@@ -2,26 +2,32 @@ package com.facultyconnect.ai.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.facultyconnect.ai.domain.model.FolderCategory
 import com.facultyconnect.ai.domain.model.UserRole
 import com.facultyconnect.ai.domain.repository.EmbeddingCache
 import com.facultyconnect.ai.domain.repository.SessionPreferences
+import com.facultyconnect.ai.util.TokenCipher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "faculty_connect_prefs"
+    name = "faculty_connect_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 /**
@@ -44,28 +50,36 @@ class UserPreferencesManager @Inject constructor(
         val QUIZ_MASTERY = stringPreferencesKey("quiz_mastery_json")
     }
 
-    override val currentUserIdFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+    private val safeDataFlow: Flow<Preferences> = context.dataStore.data.catch { exception ->
+        if (exception is IOException) {
+            emit(emptyPreferences())
+        } else {
+            throw exception
+        }
+    }
+
+    override val currentUserIdFlow: Flow<String?> = safeDataFlow.map { prefs ->
         prefs[Keys.LOGGED_IN_USER_ID]
     }
 
-    override val userRoleFlow: Flow<UserRole> = context.dataStore.data.map { prefs ->
+    override val userRoleFlow: Flow<UserRole> = safeDataFlow.map { prefs ->
         val raw = prefs[Keys.USER_ROLE] ?: UserRole.STUDENT.name
         UserRole.entries.firstOrNull { it.name == raw } ?: UserRole.STUDENT
     }
 
-    override val accessTokenFlow: Flow<String?> = context.dataStore.data.map { prefs ->
-        prefs[Keys.ACCESS_TOKEN]
+    override val accessTokenFlow: Flow<String?> = safeDataFlow.map { prefs ->
+        TokenCipher.decrypt(prefs[Keys.ACCESS_TOKEN])
     }
 
-    val selectedCourseFlow: Flow<String> = context.dataStore.data.map { prefs ->
+    val selectedCourseFlow: Flow<String> = safeDataFlow.map { prefs ->
         prefs[Keys.SELECTED_COURSE] ?: DEFAULT_COURSE_CODE
     }
 
     override suspend fun getAccessToken(): String? =
-        context.dataStore.data.first()[Keys.ACCESS_TOKEN]
+        TokenCipher.decrypt(safeDataFlow.first()[Keys.ACCESS_TOKEN])
 
     override suspend fun getRefreshToken(): String? =
-        context.dataStore.data.first()[Keys.REFRESH_TOKEN]
+        TokenCipher.decrypt(safeDataFlow.first()[Keys.REFRESH_TOKEN])
 
     override suspend fun saveSession(userId: String, role: UserRole) {
         context.dataStore.edit { prefs ->
@@ -79,12 +93,12 @@ class UserPreferencesManager @Inject constructor(
             if (accessToken.isNullOrBlank()) {
                 prefs.remove(Keys.ACCESS_TOKEN)
             } else {
-                prefs[Keys.ACCESS_TOKEN] = accessToken
+                prefs[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(accessToken)
             }
             if (refreshToken.isNullOrBlank()) {
                 prefs.remove(Keys.REFRESH_TOKEN)
             } else {
-                prefs[Keys.REFRESH_TOKEN] = refreshToken
+                prefs[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(refreshToken)
             }
         }
     }
@@ -98,6 +112,12 @@ class UserPreferencesManager @Inject constructor(
         }
     }
 
+    suspend fun clearAllUserPreferences() {
+        context.dataStore.edit { prefs ->
+            prefs.clear()
+        }
+    }
+
     suspend fun setSelectedCourse(courseCode: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SELECTED_COURSE] = courseCode
@@ -105,7 +125,7 @@ class UserPreferencesManager @Inject constructor(
     }
 
     suspend fun isSeedEmbeddingsUpgraded(): Boolean {
-        return context.dataStore.data.first()[Keys.SEED_EMBEDDINGS_UPGRADED] ?: false
+        return safeDataFlow.first()[Keys.SEED_EMBEDDINGS_UPGRADED] ?: false
     }
 
     suspend fun setSeedEmbeddingsUpgraded(upgraded: Boolean) {
@@ -115,7 +135,7 @@ class UserPreferencesManager @Inject constructor(
     }
 
     override suspend fun getCachedEmbeddings(): Map<String, List<Float>> {
-        val raw = context.dataStore.data.first()[Keys.EMBEDDING_CACHE].orEmpty()
+        val raw = safeDataFlow.first()[Keys.EMBEDDING_CACHE].orEmpty()
         if (raw.isBlank()) return emptyMap()
         return runCatching {
             json.decodeFromString<Map<String, List<Float>>>(raw)
@@ -140,7 +160,7 @@ class UserPreferencesManager @Inject constructor(
         }
     }
 
-    val quizMasteryFlow: Flow<Map<String, Int>> = context.dataStore.data.map { prefs ->
+    val quizMasteryFlow: Flow<Map<String, Int>> = safeDataFlow.map { prefs ->
         val raw = prefs[Keys.QUIZ_MASTERY].orEmpty()
         if (raw.isBlank()) {
             emptyMap()

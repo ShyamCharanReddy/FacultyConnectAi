@@ -2,11 +2,26 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 30;
+const MAX_TEXT_CHARS = 16_000;
+const MAX_SYSTEM_PROMPT_CHARS = 12_000;
+const MAX_OUTPUT_TOKENS = 1024;
+
+const ALLOWED_GEN_MODELS = new Map<string, string>([
+  ["gemini-2.5-flash", "gemini-2.5-flash"],
+  ["gemini-1.5-flash", "gemini-1.5-flash"],
+]);
+const ALLOWED_EMBED_MODELS = new Map<string, string>([
+  ["models/text-embedding-004", "text-embedding-004"],
+  ["text-embedding-004", "text-embedding-004"],
+]);
+const ALLOWED_TASK_TYPES = new Set(["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]);
+
 const requestLogByUser = new Map<string, number[]>();
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
 interface ProxyRequestBody {
@@ -23,6 +38,19 @@ interface ProxyRequestBody {
 function checkRateLimit(userId: string): boolean {
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
+
+  // Prune expired entries across inactive users to keep isolate memory bounded.
+  if (requestLogByUser.size > 500) {
+    for (const [uid, timestamps] of requestLogByUser.entries()) {
+      const fresh = timestamps.filter((ts) => ts > windowStart);
+      if (fresh.length === 0) {
+        requestLogByUser.delete(uid);
+      } else {
+        requestLogByUser.set(uid, fresh);
+      }
+    }
+  }
+
   const recent = (requestLogByUser.get(userId) ?? []).filter((ts) => ts > windowStart);
   if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
     requestLogByUser.set(userId, recent);
@@ -37,6 +65,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
+  if (req.method !== "POST") {
+    return Response.json({ error: "Method not allowed" }, { status: 405, headers: corsHeaders });
+  }
 
   try {
     const authHeader = req.headers.get("Authorization");
@@ -44,12 +75,12 @@ Deno.serve(async (req: Request) => {
       return Response.json({ error: "Missing Authorization Bearer token" }, { status: 401, headers: corsHeaders });
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-    const geminiApiKey = Deno.env.get("GEMINI_API_KEY") ?? "";
+    const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
+    const supabaseAnonKey = (Deno.env.get("SUPABASE_ANON_KEY") ?? "").trim();
+    const geminiApiKey = (Deno.env.get("GEMINI_API_KEY") ?? "").trim();
 
-    if (!geminiApiKey) {
-      return Response.json({ error: "Server GEMINI_API_KEY secret not configured" }, { status: 500, headers: corsHeaders });
+    if (!supabaseUrl || !supabaseAnonKey || !geminiApiKey) {
+      return Response.json({ error: "Server configuration incomplete" }, { status: 500, headers: corsHeaders });
     }
 
     const supabase = createClient(supabaseUrl, supabaseAnonKey, {
@@ -68,31 +99,54 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const body = (await req.json()) as ProxyRequestBody;
+    let body: ProxyRequestBody;
+    try {
+      body = (await req.json()) as ProxyRequestBody;
+    } catch {
+      return Response.json({ error: "Invalid JSON request body" }, { status: 400, headers: corsHeaders });
+    }
 
     if (body.action === "embedContent") {
-      const text = (body.text ?? "").trim();
+      const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text) {
         return Response.json({ error: "Text is required for embedContent" }, { status: 400, headers: corsHeaders });
       }
-      const model = body.model ?? "models/text-embedding-004";
+      if (text.length > MAX_TEXT_CHARS) {
+        return Response.json({ error: `Text exceeds max ${MAX_TEXT_CHARS} chars` }, { status: 400, headers: corsHeaders });
+      }
+
+      const requestedModel = body.model?.trim() || "models/text-embedding-004";
+      const safeModelId = ALLOWED_EMBED_MODELS.get(requestedModel);
+      if (!safeModelId) {
+        return Response.json({ error: "Unsupported embedding model" }, { status: 400, headers: corsHeaders });
+      }
+      const taskType = body.taskType && ALLOWED_TASK_TYPES.has(body.taskType)
+        ? body.taskType
+        : "RETRIEVAL_QUERY";
+
       const upstreamResp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/${model}:embedContent?key=${encodeURIComponent(geminiApiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${safeModelId}:embedContent?key=${encodeURIComponent(geminiApiKey)}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(25_000),
           body: JSON.stringify({
-            model,
+            model: `models/${safeModelId}`,
             content: { parts: [{ text }] },
-            taskType: body.taskType ?? "RETRIEVAL_QUERY",
+            taskType,
           }),
         }
       );
 
-      const payload = await upstreamResp.json();
+      let payload: Record<string, any> | null = null;
+      try {
+        payload = await upstreamResp.json();
+      } catch {
+        payload = null;
+      }
       if (!upstreamResp.ok) {
         return Response.json(
-          { error: payload?.error?.message ?? "Upstream embedding error" },
+          { error: payload?.error?.message ?? `Upstream embedding error (HTTP ${upstreamResp.status})` },
           { status: upstreamResp.status, headers: corsHeaders }
         );
       }
@@ -104,42 +158,62 @@ Deno.serve(async (req: Request) => {
     }
 
     if (body.action === "generateContent") {
-      const userPrompt = (body.userPrompt ?? "").trim();
+      const userPrompt = typeof body.userPrompt === "string" ? body.userPrompt.trim() : "";
       if (!userPrompt) {
         return Response.json({ error: "userPrompt is required for generateContent" }, { status: 400, headers: corsHeaders });
       }
-      const model = body.model ?? "gemini-2.5-flash";
-      const generationConfig: Record<string, unknown> = {};
-      if (typeof body.temperature === "number") {
-        generationConfig.temperature = body.temperature;
+      if (userPrompt.length > MAX_TEXT_CHARS) {
+        return Response.json({ error: `userPrompt exceeds max ${MAX_TEXT_CHARS} chars` }, { status: 400, headers: corsHeaders });
       }
-      if (body.responseMimeType) {
+
+      const systemPrompt = typeof body.systemPrompt === "string" ? body.systemPrompt.trim() : "";
+      if (systemPrompt.length > MAX_SYSTEM_PROMPT_CHARS) {
+        return Response.json({ error: `systemPrompt exceeds max ${MAX_SYSTEM_PROMPT_CHARS} chars` }, { status: 400, headers: corsHeaders });
+      }
+
+      const requestedModel = body.model?.trim() || "gemini-2.5-flash";
+      const safeModelId = ALLOWED_GEN_MODELS.get(requestedModel);
+      if (!safeModelId) {
+        return Response.json({ error: "Unsupported generation model" }, { status: 400, headers: corsHeaders });
+      }
+
+      const generationConfig: Record<string, unknown> = {
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+      };
+      if (typeof body.temperature === "number" && Number.isFinite(body.temperature)) {
+        generationConfig.temperature = Math.min(Math.max(body.temperature, 0), 2);
+      }
+      if (body.responseMimeType === "application/json" || body.responseMimeType === "text/plain") {
         generationConfig.responseMimeType = body.responseMimeType;
       }
 
       const geminiPayload: Record<string, unknown> = {
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig,
       };
-      if (body.systemPrompt && body.systemPrompt.trim().length > 0) {
-        geminiPayload.systemInstruction = { parts: [{ text: body.systemPrompt.trim() }] };
-      }
-      if (Object.keys(generationConfig).length > 0) {
-        geminiPayload.generationConfig = generationConfig;
+      if (systemPrompt.length > 0) {
+        geminiPayload.systemInstruction = { parts: [{ text: systemPrompt }] };
       }
 
       const upstreamResp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${safeModelId}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(25_000),
           body: JSON.stringify(geminiPayload),
         }
       );
 
-      const payload = await upstreamResp.json();
+      let payload: Record<string, any> | null = null;
+      try {
+        payload = await upstreamResp.json();
+      } catch {
+        payload = null;
+      }
       if (!upstreamResp.ok) {
         return Response.json(
-          { error: payload?.error?.message ?? "Upstream Gemini error" },
+          { error: payload?.error?.message ?? `Upstream Gemini error (HTTP ${upstreamResp.status})` },
           { status: upstreamResp.status, headers: corsHeaders }
         );
       }
@@ -154,9 +228,9 @@ Deno.serve(async (req: Request) => {
     }
 
     return Response.json({ error: "Unsupported proxy action" }, { status: 400, headers: corsHeaders });
-  } catch (err) {
+  } catch {
     return Response.json(
-      { error: err instanceof Error ? err.message : "Internal proxy error" },
+      { error: "Internal proxy error" },
       { status: 500, headers: corsHeaders }
     );
   }

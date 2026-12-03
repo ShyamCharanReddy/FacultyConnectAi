@@ -4,6 +4,7 @@ import com.facultyconnect.ai.BuildConfig
 import com.facultyconnect.ai.data.local.UserPreferencesManager
 import com.facultyconnect.ai.data.remote.GeminiEmbeddingApi
 import com.facultyconnect.ai.data.remote.GeminiProxyApi
+import com.facultyconnect.ai.data.remote.TokenRefreshManager
 import com.facultyconnect.ai.data.remote.dto.EmbeddingContent
 import com.facultyconnect.ai.data.remote.dto.EmbeddingPart
 import com.facultyconnect.ai.data.remote.dto.EmbeddingRequest
@@ -12,6 +13,7 @@ import com.facultyconnect.ai.domain.model.LectureChunk
 import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.EmbeddingCache
 import com.facultyconnect.ai.domain.repository.EmbeddingResult
+import com.facultyconnect.ai.domain.repository.EmbeddingSpaces
 import com.facultyconnect.ai.domain.repository.GeneratedTextResult
 import com.facultyconnect.ai.domain.repository.SessionPreferences
 import com.facultyconnect.ai.util.VectorUtils
@@ -35,9 +37,29 @@ class AiRepositoryImpl @Inject constructor(
     private val embeddingCache: EmbeddingCache,
     private val geminiProxyApi: GeminiProxyApi,
     private val sessionPreferences: SessionPreferences,
+    private val tokenRefreshManager: TokenRefreshManager?,
     @param:Named("supabaseUrl") private val supabaseUrl: String,
     @param:Named("supabaseAnonKey") private val supabaseAnonKey: String
 ) : AiRepository {
+
+    constructor(
+        apiKey: String,
+        geminiEmbeddingApi: GeminiEmbeddingApi,
+        embeddingCache: EmbeddingCache,
+        geminiProxyApi: GeminiProxyApi,
+        sessionPreferences: SessionPreferences,
+        supabaseUrl: String,
+        supabaseAnonKey: String
+    ) : this(
+        apiKey = apiKey,
+        geminiEmbeddingApi = geminiEmbeddingApi,
+        embeddingCache = embeddingCache,
+        geminiProxyApi = geminiProxyApi,
+        sessionPreferences = sessionPreferences,
+        tokenRefreshManager = null,
+        supabaseUrl = supabaseUrl,
+        supabaseAnonKey = supabaseAnonKey
+    )
 
     constructor(
         apiKey: String,
@@ -49,6 +71,7 @@ class AiRepositoryImpl @Inject constructor(
         embeddingCache = preferencesManager,
         geminiProxyApi = NoOpGeminiProxyApi,
         sessionPreferences = preferencesManager,
+        tokenRefreshManager = null,
         supabaseUrl = "",
         supabaseAnonKey = ""
     )
@@ -65,12 +88,23 @@ class AiRepositoryImpl @Inject constructor(
         get() = apiKey.isNotBlank() || isSupabaseProxyConfigured
 
     private val memoryRemoteCache: MutableMap<String, List<Float>> =
-        Collections.synchronizedMap(LinkedHashMap(64, 0.75f, true))
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, List<Float>>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Float>>?): Boolean =
+                    size > MAX_MEMORY_CACHE_ENTRIES
+            }
+        )
 
     private val memoryOfflineCache: MutableMap<String, List<Float>> =
-        Collections.synchronizedMap(LinkedHashMap(64, 0.75f, true))
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, List<Float>>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Float>>?): Boolean =
+                    size > MAX_MEMORY_CACHE_ENTRIES
+            }
+        )
 
     private val cacheLoadMutex = Mutex()
+    @Volatile
     private var loadedPersistedCache = false
 
     override suspend fun embedText(text: String, isDocument: Boolean): EmbeddingResult =
@@ -88,7 +122,8 @@ class AiRepositoryImpl @Inject constructor(
                 if (remoteVector != null) {
                     return@withContext EmbeddingResult(
                         vector = remoteVector,
-                        isRemote = true
+                        isRemote = true,
+                        space = EmbeddingSpaces.REMOTE_GEMINI
                     )
                 }
             }
@@ -96,8 +131,38 @@ class AiRepositoryImpl @Inject constructor(
             val fallback = memoryOfflineCache.getOrPut(normalizedText) {
                 VectorUtils.generateDeterministicEmbedding(normalizedText)
             }
-            EmbeddingResult(vector = fallback, isRemote = false)
+            EmbeddingResult(
+                vector = fallback,
+                isRemote = false,
+                space = EmbeddingSpaces.LOCAL_TRIGRAM
+            )
         }
+
+    override suspend fun embedForSpace(
+        text: String,
+        expectRemote: Boolean,
+        isDocument: Boolean
+    ): EmbeddingResult = withContext(Dispatchers.IO) {
+        if (!expectRemote) {
+            val normalizedText = normalizeKey(text)
+            if (normalizedText.isBlank()) {
+                return@withContext EmbeddingResult(
+                    vector = List(768) { 0f },
+                    isRemote = false,
+                    space = EmbeddingSpaces.LOCAL_TRIGRAM
+                )
+            }
+            val fallback = memoryOfflineCache.getOrPut(normalizedText) {
+                VectorUtils.generateDeterministicEmbedding(normalizedText)
+            }
+            return@withContext EmbeddingResult(
+                vector = fallback,
+                isRemote = false,
+                space = EmbeddingSpaces.LOCAL_TRIGRAM
+            )
+        }
+        embedText(text, isDocument)
+    }
 
     override suspend fun tryRemoteEmbedOnly(text: String, isDocument: Boolean): List<Float>? =
         withContext(Dispatchers.IO) {
@@ -317,19 +382,30 @@ class AiRepositoryImpl @Inject constructor(
     ): String? {
         if (!isSupabaseProxyConfigured) return null
         val jwt = sessionPreferences.getAccessToken()?.takeIf { it.isNotBlank() } ?: return null
+        val request = GeminiProxyRequest(
+            action = "generateContent",
+            model = FLASH_MODEL_CANDIDATES.first(),
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            temperature = if (jsonMode) 0.35f else null,
+            responseMimeType = if (jsonMode) "application/json" else null
+        )
         return try {
-            val response = geminiProxyApi.invokeProxy(
+            var response = geminiProxyApi.invokeProxy(
                 bearerAuth = "Bearer $jwt",
                 apiKey = supabaseAnonKey,
-                request = GeminiProxyRequest(
-                    action = "generateContent",
-                    model = FLASH_MODEL_CANDIDATES.first(),
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
-                    temperature = if (jsonMode) 0.35f else null,
-                    responseMimeType = if (jsonMode) "application/json" else null
-                )
+                request = request
             )
+            if (response.code() == 401 && tokenRefreshManager != null) {
+                val refreshed = tokenRefreshManager.refreshAccessToken(jwt)
+                if (refreshed != null) {
+                    response = geminiProxyApi.invokeProxy(
+                        bearerAuth = "Bearer $refreshed",
+                        apiKey = supabaseAnonKey,
+                        request = request
+                    )
+                }
+            }
             if (response.isSuccessful) {
                 response.body()?.text?.trim()?.takeIf { it.isNotBlank() }
             } else {
@@ -346,17 +422,28 @@ class AiRepositoryImpl @Inject constructor(
     private suspend fun tryEmbedViaEdgeProxy(text: String, isDocument: Boolean): List<Float>? {
         if (!isSupabaseProxyConfigured) return null
         val jwt = sessionPreferences.getAccessToken()?.takeIf { it.isNotBlank() } ?: return null
+        val request = GeminiProxyRequest(
+            action = "embedContent",
+            model = "models/text-embedding-004",
+            text = text,
+            taskType = if (isDocument) "RETRIEVAL_DOCUMENT" else "RETRIEVAL_QUERY"
+        )
         return try {
-            val response = geminiProxyApi.invokeProxy(
+            var response = geminiProxyApi.invokeProxy(
                 bearerAuth = "Bearer $jwt",
                 apiKey = supabaseAnonKey,
-                request = GeminiProxyRequest(
-                    action = "embedContent",
-                    model = "models/text-embedding-004",
-                    text = text,
-                    taskType = if (isDocument) "RETRIEVAL_DOCUMENT" else "RETRIEVAL_QUERY"
-                )
+                request = request
             )
+            if (response.code() == 401 && tokenRefreshManager != null) {
+                val refreshed = tokenRefreshManager.refreshAccessToken(jwt)
+                if (refreshed != null) {
+                    response = geminiProxyApi.invokeProxy(
+                        bearerAuth = "Bearer $refreshed",
+                        apiKey = supabaseAnonKey,
+                        request = request
+                    )
+                }
+            }
             if (response.isSuccessful) {
                 val rawValues = response.body()?.values.orEmpty()
                 VectorUtils.normalize(rawValues).takeIf { it.isNotEmpty() }
@@ -392,7 +479,7 @@ class AiRepositoryImpl @Inject constructor(
         val topChunk = lectureChunks.first()
         val citations = lectureChunks.map { it.lectureTitle }.distinct().joinToString("; ")
         val modeNote = if (apiKeyMissing) {
-            "(Offline preview — add GEMINI_API_KEY in local.properties for live Gemini Flash synthesis)"
+            "(Offline mode — connect & sign in for live AI responses)"
         } else {
             "(Offline cached preview — network unavailable)"
         }
@@ -430,6 +517,7 @@ class AiRepositoryImpl @Inject constructor(
     }
 
     companion object {
+        private const val MAX_MEMORY_CACHE_ENTRIES = 256
         private val FLASH_MODEL_CANDIDATES = listOf(
             "gemini-2.5-flash",
             "gemini-1.5-flash"

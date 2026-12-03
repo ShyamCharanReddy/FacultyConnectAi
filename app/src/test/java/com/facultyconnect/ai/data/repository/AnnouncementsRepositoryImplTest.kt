@@ -188,5 +188,9 @@ class AnnouncementsRepositoryImplTest {
         override suspend fun insertComments(comments: List<AnnouncementCommentEntity>) {
             comments.forEach { insertComment(it) }
         }
+
+        override suspend fun deleteCommentById(commentId: String) {
+            comments.value = comments.value.filterNot { it.id == commentId }
+        }
     }
 }

@@ -43,7 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.facultyconnect.ai.domain.model.UnitQuizMode
-import com.facultyconnect.ai.ui.theme.SuccessGreen
+import com.facultyconnect.ai.ui.theme.successStatusColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,7 +64,6 @@ fun UnitPracticeQuizSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -240,10 +239,17 @@ fun UnitPracticeQuizSheet(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-                        AssistChip(
-                            onClick = {},
-                            label = { Text(question.concept) }
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = question.concept,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     LinearProgressIndicator(
@@ -257,17 +263,18 @@ fun UnitPracticeQuizSheet(
                         fontWeight = FontWeight.Medium
                     )
 
+                    val green = successStatusColor()
                     question.options.forEachIndexed { idx, optionText ->
                         val isSelected = state.selectedOptionIndex == idx
                         val isCorrectOption = idx == question.correctOptionIndex
                         val borderColor = when {
-                            state.isAnswerChecked && isCorrectOption -> SuccessGreen
+                            state.isAnswerChecked && isCorrectOption -> green
                             state.isAnswerChecked && isSelected && !isCorrectOption -> MaterialTheme.colorScheme.error
                             isSelected -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
                         val containerColor = when {
-                            state.isAnswerChecked && isCorrectOption -> SuccessGreen.copy(alpha = 0.12f)
+                            state.isAnswerChecked && isCorrectOption -> green.copy(alpha = 0.12f)
                             state.isAnswerChecked && isSelected && !isCorrectOption ->
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
                             isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -302,7 +309,7 @@ fun UnitPracticeQuizSheet(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "Correct",
-                                        tint = SuccessGreen,
+                                        tint = green,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 } else if (state.isAnswerChecked && isSelected && !isCorrectOption) {
@@ -321,7 +328,7 @@ fun UnitPracticeQuizSheet(
                         val gotItRight = state.selectedOptionIndex == question.correctOptionIndex
                         Surface(
                             color = if (gotItRight) {
-                                SuccessGreen.copy(alpha = 0.12f)
+                                green.copy(alpha = 0.12f)
                             } else {
                                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                             },
@@ -340,7 +347,7 @@ fun UnitPracticeQuizSheet(
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (gotItRight) SuccessGreen else MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = if (gotItRight) green else MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                                 Text(
                                     text = question.explanation,

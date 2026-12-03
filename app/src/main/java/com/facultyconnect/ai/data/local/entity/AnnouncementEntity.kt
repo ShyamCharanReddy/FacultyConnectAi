@@ -41,6 +41,7 @@ data class AnnouncementCommentEntity(
     @PrimaryKey val id: String,
     val announcementId: String,
     val authorName: String,
+    val authorId: String? = null,
     val authorRole: String,
     val commentText: String,
     val createdAt: Long

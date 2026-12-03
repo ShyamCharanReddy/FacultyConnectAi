@@ -30,7 +30,8 @@ class CloudSyncWorker @AssistedInject constructor(
             return Result.success()
         }
         val activeUserId = sessionPreferences.currentUserIdFlow.firstOrNull()
-        if (activeUserId.isNullOrBlank()) {
+        val accessToken = sessionPreferences.getAccessToken()
+        if (activeUserId.isNullOrBlank() || accessToken.isNullOrBlank()) {
             return Result.success()
         }
 
@@ -38,7 +39,11 @@ class CloudSyncWorker @AssistedInject constructor(
         return syncOutcome.fold(
             onSuccess = { Result.success() },
             onFailure = { error ->
-                if (error is IOException) Result.retry() else Result.failure()
+                val isRetryable = error is IOException ||
+                    error is retrofit2.HttpException ||
+                    error.message?.contains("HTTP 5") == true ||
+                    error.message?.contains("HTTP 429") == true
+                if (isRetryable) Result.retry() else Result.failure()
             }
         )
     }

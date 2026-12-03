@@ -14,6 +14,7 @@ import com.facultyconnect.ai.domain.usecase.GenerateFacultyReplyDraftUseCase
 import com.facultyconnect.ai.domain.usecase.SearchLectureContextUseCase
 import com.facultyconnect.ai.ui.common.UiState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,18 +77,6 @@ class ReplyReviewViewModel @Inject constructor(
             UiState.Error("Question not found.", retryable = false)
         } else {
             val primaryAnswer = answers.firstOrNull { it.isApproved } ?: answers.firstOrNull()
-            if (primaryAnswer != null && editor.initializedFromAnswerId == null) {
-                editorState.update {
-                    if (it.initializedFromAnswerId == null) {
-                        it.copy(
-                            draftText = primaryAnswer.content,
-                            initializedFromAnswerId = primaryAnswer.id
-                        )
-                    } else {
-                        it
-                    }
-                }
-            }
             val currentDraft = if (editor.initializedFromAnswerId == null && primaryAnswer != null) {
                 primaryAnswer.content
             } else {
@@ -114,18 +103,42 @@ class ReplyReviewViewModel @Inject constructor(
 
     init {
         loadCitedLectures()
+        viewModelScope.launch {
+            questionRepository.observeAnswersForQuestion(questionId).collect { answers ->
+                val primaryAnswer = answers.firstOrNull { it.isApproved } ?: answers.firstOrNull()
+                if (primaryAnswer != null && editorState.value.initializedFromAnswerId == null) {
+                    editorState.update {
+                        if (it.initializedFromAnswerId == null) {
+                            it.copy(
+                                draftText = primaryAnswer.content,
+                                initializedFromAnswerId = primaryAnswer.id
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun loadCitedLectures() {
         viewModelScope.launch {
-            val question = questionRepository.getQuestionById(questionId) ?: return@launch
-            val chunks = searchLectureContextUseCase(
-                queryText = "${question.title}\n${question.body}",
-                courseCode = question.courseCode,
-                topK = SearchLectureContextUseCase.DEFAULT_TOP_K,
-                precomputedEmbedding = question.embedding.takeIf { it.isNotEmpty() }
-            )
-            citedChunksFlow.value = chunks
+            try {
+                val question = questionRepository.getQuestionById(questionId) ?: return@launch
+                val chunks = searchLectureContextUseCase(
+                    queryText = "${question.title}\n${question.body}",
+                    courseCode = question.courseCode,
+                    topK = SearchLectureContextUseCase.DEFAULT_TOP_K,
+                    precomputedEmbedding = question.embedding.takeIf { it.isNotEmpty() },
+                    precomputedSpace = question.embeddingSpace
+                )
+                citedChunksFlow.value = chunks
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI usable even if semantic context search fails offline.
+            }
         }
     }
 
@@ -144,40 +157,42 @@ class ReplyReviewViewModel @Inject constructor(
 
         viewModelScope.launch {
             editorState.update { it.copy(isRefining = true) }
-            val result = if (currentState.draftText.isBlank()) {
-                aiRepository.generateAcademicFirstDraft(
-                    questionTitle = currentState.question.title,
-                    questionBody = currentState.question.body,
-                    lectureChunks = currentState.citedChunks.map { it.chunk }
-                ).map { it.text }
-            } else {
-                generateFacultyReplyDraftUseCase(
-                    question = currentState.question,
-                    currentDraft = currentState.draftText,
-                    instruction = instruction
-                )
-            }
-
-            result.onSuccess { updatedText ->
-                editorState.update {
-                    it.copy(
-                        draftText = updatedText,
-                        initializedFromAnswerId = it.initializedFromAnswerId ?: "ai-refined",
-                        isRefining = false
+            try {
+                val result = if (currentState.draftText.isBlank()) {
+                    aiRepository.generateAcademicFirstDraft(
+                        questionTitle = currentState.question.title,
+                        questionBody = currentState.question.body,
+                        lectureChunks = currentState.citedChunks.map { it.chunk }
+                    ).map { it.text }
+                } else {
+                    generateFacultyReplyDraftUseCase(
+                        question = currentState.question,
+                        currentDraft = currentState.draftText,
+                        instruction = instruction
                     )
                 }
-            }.onFailure { error ->
-                editorState.update { it.copy(isRefining = false) }
-                _events.emit(
-                    ReplyReviewEvent.ShowMessage(
-                        error.message ?: "Failed to refine draft with AI."
+
+                result.onSuccess { updatedText ->
+                    editorState.update {
+                        it.copy(
+                            draftText = updatedText,
+                            initializedFromAnswerId = it.initializedFromAnswerId ?: "ai-refined"
+                        )
+                    }
+                }.onFailure { error ->
+                    _events.emit(
+                        ReplyReviewEvent.ShowMessage(
+                            error.message ?: "Failed to refine draft with AI."
+                        )
                     )
-                )
+                }
+            } finally {
+                editorState.update { it.copy(isRefining = false) }
             }
         }
     }
 
-    fun oneClickApprove(facultyName: String = "Prof. Sharma (Faculty Approved)") {
+    fun oneClickApprove(facultyName: String = "Faculty Approved") {
         val currentState = (uiState.value as? UiState.Success)?.data ?: return
         if (editorState.value.isApproving) return
         val finalContent = currentState.draftText.trim()
@@ -190,46 +205,48 @@ class ReplyReviewViewModel @Inject constructor(
 
         viewModelScope.launch {
             editorState.update { it.copy(isApproving = true) }
-            val currentUser = authRepository.currentUserFlow.firstOrNull()
-            val resolvedFacultyName = currentUser?.fullName?.takeIf { it.isNotBlank() }
-                ?: facultyName
-            val answerId = currentState.primaryAnswer?.id ?: "a-${UUID.randomUUID()}"
-            runCatching {
-                if (currentState.primaryAnswer == null) {
-                    questionRepository.saveAnswer(
-                        Answer(
-                            id = answerId,
-                            questionId = currentState.question.id,
-                            authorName = resolvedFacultyName,
-                            content = finalContent,
-                            isAiDraft = false,
-                            isApproved = true,
-                            citedSources = currentState.citedChunks.map { it.chunk.lectureTitle }.distinct()
+            try {
+                val currentUser = authRepository.currentUserFlow.firstOrNull()
+                val resolvedFacultyName = currentUser?.fullName?.takeIf { it.isNotBlank() }
+                    ?: facultyName
+                val answerId = currentState.primaryAnswer?.id ?: "a-${UUID.randomUUID()}"
+                com.facultyconnect.ai.util.runSuspendCatching {
+                    if (currentState.primaryAnswer == null) {
+                        questionRepository.saveAnswer(
+                            Answer(
+                                id = answerId,
+                                questionId = currentState.question.id,
+                                authorName = resolvedFacultyName,
+                                content = finalContent,
+                                isAiDraft = false,
+                                isApproved = true,
+                                citedSources = currentState.citedChunks.map { it.chunk.lectureTitle }.distinct()
+                            )
                         )
+                        questionRepository.updateQuestionStatus(
+                            questionId = currentState.question.id,
+                            status = QuestionStatus.RESOLVED
+                        )
+                    } else {
+                        questionRepository.approveAnswer(
+                            answerId = answerId,
+                            questionId = currentState.question.id,
+                            updatedContent = finalContent,
+                            facultyName = resolvedFacultyName
+                        )
+                    }
+                }.onSuccess {
+                    _events.emit(
+                        ReplyReviewEvent.ShowMessage("Reply approved! Student notified.")
                     )
-                    questionRepository.updateQuestionStatus(
-                        questionId = currentState.question.id,
-                        status = QuestionStatus.RESOLVED
-                    )
-                } else {
-                    questionRepository.approveAnswer(
-                        answerId = answerId,
-                        questionId = currentState.question.id,
-                        updatedContent = finalContent,
-                        facultyName = resolvedFacultyName
+                    _events.emit(ReplyReviewEvent.ApprovedAndNotified)
+                }.onFailure { error ->
+                    _events.emit(
+                        ReplyReviewEvent.ShowMessage(error.message ?: "Failed to approve reply.")
                     )
                 }
-            }.onSuccess {
+            } finally {
                 editorState.update { it.copy(isApproving = false) }
-                _events.emit(
-                    ReplyReviewEvent.ShowMessage("Reply approved! Student notified.")
-                )
-                _events.emit(ReplyReviewEvent.ApprovedAndNotified)
-            }.onFailure { error ->
-                editorState.update { it.copy(isApproving = false) }
-                _events.emit(
-                    ReplyReviewEvent.ShowMessage(error.message ?: "Failed to approve reply.")
-                )
             }
         }
     }

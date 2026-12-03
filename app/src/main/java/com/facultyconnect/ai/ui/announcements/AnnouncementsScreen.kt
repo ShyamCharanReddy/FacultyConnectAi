@@ -1,7 +1,9 @@
 package com.facultyconnect.ai.ui.announcements
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,9 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -57,6 +59,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +114,9 @@ fun AnnouncementsScreen(
             val isFaculty = data.currentUserRole == UserRole.FACULTY
 
             LazyColumn(
-                modifier = modifier.fillMaxSize(),
+                modifier = modifier
+                    .fillMaxSize()
+                    .imePadding(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -149,7 +154,8 @@ fun AnnouncementsScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Text(" New Notice", fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("New Notice", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -284,9 +290,13 @@ fun AnnouncementsScreen(
                             onClick = {
                                 val id = target.id
                                 deleteCandidate = null
-                                viewModel.deleteAnnouncement(id) {
+                                viewModel.deleteAnnouncement(id) { result ->
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("Announcement deleted")
+                                        val msg = result.fold(
+                                            onSuccess = { "Announcement deleted" },
+                                            onFailure = { it.message ?: "Failed to delete announcement." }
+                                        )
+                                        snackbarHostState.showSnackbar(msg)
                                     }
                                 }
                             }
@@ -318,6 +328,7 @@ private fun AnnouncementCard(
     onDelete: () -> Unit
 ) {
     val ann = thread.announcement
+    val context = LocalContext.current
     val priorityBg = when (ann.priority) {
         AnnouncementPriority.URGENT -> MaterialTheme.colorScheme.errorContainer
         AnnouncementPriority.ASSIGNMENT -> MaterialTheme.colorScheme.primaryContainer
@@ -435,23 +446,64 @@ private fun AnnouncementCard(
             )
 
             if (!ann.attachmentName.isNullOrBlank()) {
-                AssistChip(
-                    onClick = {},
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.AttachFile,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = ann.attachmentName,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                val attachmentUri = ann.attachmentUri?.takeIf { it.isNotBlank() }
+                if (attachmentUri != null) {
+                    AssistChip(
+                        onClick = {
+                            val openIntent = Intent(Intent.ACTION_VIEW, attachmentUri.toUri()).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(openIntent)
+                            }.onFailure {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Unable to open attachment on this device.",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AttachFile,
+                                contentDescription = "Open attachment",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = ann.attachmentName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    )
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AttachFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = ann.attachmentName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                )
+                }
             }
 
             Row(
@@ -462,8 +514,12 @@ private fun AnnouncementCard(
                 Text(
                     text = "${ann.authorName} • ${formatTimestamp(ann.createdAt)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 FilledTonalButton(
                     onClick = onAskChatbot,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -473,8 +529,9 @@ private fun AnnouncementCard(
                         contentDescription = null,
                         modifier = Modifier.size(15.dp)
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = " Ask AI Chatbot about this",
+                        text = "Ask AI Chatbot",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -588,18 +645,18 @@ private fun AnnouncementEditorSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var selectedSubject by remember(existing) { mutableStateOf(existing?.subjectCode ?: "ALL") }
-    var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
-    var body by remember(existing) { mutableStateOf(existing?.body.orEmpty()) }
-    var priority by remember(existing) {
+    var selectedSubject by rememberSaveable(existing?.id) { mutableStateOf(existing?.subjectCode ?: "ALL") }
+    var title by rememberSaveable(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var body by rememberSaveable(existing?.id) { mutableStateOf(existing?.body.orEmpty()) }
+    var priority by rememberSaveable(existing?.id) {
         mutableStateOf(existing?.priority ?: AnnouncementPriority.GENERAL)
     }
-    var isPinned by remember(existing) { mutableStateOf(existing?.isPinned ?: false) }
-    var allowReplies by remember(existing) {
+    var isPinned by rememberSaveable(existing?.id) { mutableStateOf(existing?.isPinned ?: false) }
+    var allowReplies by rememberSaveable(existing?.id) {
         mutableStateOf(existing?.allowStudentComments ?: true)
     }
-    var attachmentName by remember(existing) { mutableStateOf(existing?.attachmentName) }
-    var attachmentUri by remember(existing) { mutableStateOf(existing?.attachmentUri) }
+    var attachmentName by rememberSaveable(existing?.id) { mutableStateOf(existing?.attachmentName) }
+    var attachmentUri by rememberSaveable(existing?.id) { mutableStateOf(existing?.attachmentUri) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -622,7 +679,6 @@ private fun AnnouncementEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -64,6 +65,7 @@ class FloatingAiChatbotViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val chatSession = MutableStateFlow(ChatSessionData())
+    private var lastObservedUserId: String? = null
 
     val uiState: StateFlow<ChatbotUiState> = combine(
         subjectRepository.observeAllSubjects(),
@@ -85,6 +87,16 @@ class FloatingAiChatbotViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             seedSynchronizer.ensureReady()
+        }
+        viewModelScope.launch {
+            authRepository.currentUserIdFlow
+                .distinctUntilChanged()
+                .collect { uid ->
+                    if (lastObservedUserId != null && uid != lastObservedUserId) {
+                        chatSession.value = ChatSessionData()
+                    }
+                    lastObservedUserId = uid
+                }
         }
     }
 
@@ -122,52 +134,53 @@ class FloatingAiChatbotViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            val courseFilter = snapshot.selectedSubjectCode.orEmpty()
-            val topMatches = searchLectureContextUseCase(
-                queryText = prompt,
-                courseCode = courseFilter,
-                topK = SearchLectureContextUseCase.DEFAULT_TOP_K
-            )
-            val chunks = topMatches.map { it.chunk }
-
-            val user = authRepository.currentUserFlow.firstOrNull()
-            val topHit = topMatches.firstOrNull()
-            val logSubject = snapshot.selectedSubjectCode
-                ?: topHit?.chunk?.courseCode
-                ?: user?.departmentOrCourse?.takeIf { it.isNotBlank() }
-                ?: ""
-
-            if (logSubject.isNotBlank()) {
-                queryLogRepository.logQuery(
-                    subjectCode = logSubject,
-                    studentName = user?.fullName ?: "Student",
+            try {
+                val courseFilter = snapshot.selectedSubjectCode.orEmpty()
+                val topMatches = searchLectureContextUseCase(
                     queryText = prompt,
-                    matchedLectureTitle = topHit?.chunk?.lectureTitle,
-                    similarityScore = topHit?.score ?: 0f,
-                    isQuestionSubmission = false
+                    courseCode = courseFilter,
+                    topK = SearchLectureContextUseCase.DEFAULT_TOP_K
                 )
-            }
+                val chunks = topMatches.map { it.chunk }
 
-            val generated = aiRepository.generateAcademicFirstDraft(
-                questionTitle = prompt,
-                questionBody = "",
-                lectureChunks = chunks
-            ).getOrNull()
+                val user = authRepository.currentUserFlow.firstOrNull()
+                val topHit = topMatches.firstOrNull()
+                val logSubject = snapshot.selectedSubjectCode
+                    ?: topHit?.chunk?.courseCode
+                    ?: user?.departmentOrCourse?.takeIf { it.isNotBlank() }
+                    ?: ""
 
-            val replyText = generated?.text ?: "Unable to process your question right now."
-            val cited = chunks.map { "${it.courseCode} • ${it.lectureTitle}" }.distinct()
-            val assistantMsg = ChatbotMessage(
-                isUser = false,
-                text = replyText,
-                citedSources = cited,
-                isRemoteAi = generated?.isFromRemoteModel == true
-            )
+                if (logSubject.isNotBlank()) {
+                    queryLogRepository.logQuery(
+                        subjectCode = logSubject,
+                        studentName = user?.fullName ?: "Student",
+                        queryText = prompt,
+                        matchedLectureTitle = topHit?.chunk?.lectureTitle,
+                        similarityScore = topHit?.score ?: 0f,
+                        isQuestionSubmission = false
+                    )
+                }
 
-            chatSession.update {
-                it.copy(
-                    messages = it.messages + assistantMsg,
-                    isGenerating = false
+                val generated = aiRepository.generateAcademicFirstDraft(
+                    questionTitle = prompt,
+                    questionBody = "",
+                    lectureChunks = chunks
+                ).getOrNull()
+
+                val replyText = generated?.text ?: "Unable to process your question right now."
+                val cited = chunks.map { "${it.courseCode} • ${it.lectureTitle}" }.distinct()
+                val assistantMsg = ChatbotMessage(
+                    isUser = false,
+                    text = replyText,
+                    citedSources = cited,
+                    isRemoteAi = generated?.isFromRemoteModel == true
                 )
+
+                chatSession.update {
+                    it.copy(messages = it.messages + assistantMsg)
+                }
+            } finally {
+                chatSession.update { it.copy(isGenerating = false) }
             }
         }
     }

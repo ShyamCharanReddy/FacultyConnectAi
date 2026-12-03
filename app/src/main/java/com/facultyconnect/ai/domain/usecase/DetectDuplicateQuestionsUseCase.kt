@@ -2,6 +2,7 @@ package com.facultyconnect.ai.domain.usecase
 
 import com.facultyconnect.ai.domain.model.DuplicateMatch
 import com.facultyconnect.ai.domain.repository.AiRepository
+import com.facultyconnect.ai.domain.repository.EmbeddingSpaces
 import com.facultyconnect.ai.domain.repository.QuestionRepository
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
 import com.facultyconnect.ai.util.VectorUtils
@@ -9,7 +10,7 @@ import javax.inject.Inject
 
 /**
  * Detects whether a student's draft question closely matches a previously answered question
- * in Room using cosine similarity (> 0.82 threshold).
+ * in Room using cosine similarity (> 0.82 threshold) within a consistent vector space.
  */
 class DetectDuplicateQuestionsUseCase @Inject constructor(
     private val questionRepository: QuestionRepository,
@@ -29,18 +30,47 @@ class DetectDuplicateQuestionsUseCase @Inject constructor(
 
         seedSynchronizer.ensureReady()
 
-        val queryEmbedding = aiRepository.embedText(queryText, isDocument = false).vector
+        val queryEmbedResult = aiRepository.embedText(queryText, isDocument = false)
         val answeredQuestions = questionRepository.getAnsweredQuestionsWithAnswers(courseCode)
             .ifEmpty { questionRepository.getAnsweredQuestionsWithAnswers(null) }
 
+        val needsOfflineQuery = answeredQuestions.any { (q, _) ->
+            q.embeddingSpace != queryEmbedResult.space
+        }
+        val offlineQueryVector = if (needsOfflineQuery) {
+            if (queryEmbedResult.space == EmbeddingSpaces.LOCAL_TRIGRAM) {
+                queryEmbedResult.vector
+            } else {
+                aiRepository.embedForSpace(queryText, expectRemote = false, isDocument = false).vector
+            }
+        } else {
+            null
+        }
+
         return answeredQuestions
-            .map { (question, answer) ->
-                val score = VectorUtils.cosineSimilarity(queryEmbedding, question.embedding)
-                DuplicateMatch(
-                    matchedQuestion = question,
-                    similarityScore = score,
-                    existingAnswer = answer
-                )
+            .mapNotNull { (question, answer) ->
+                val score = when {
+                    question.embeddingSpace == queryEmbedResult.space ->
+                        VectorUtils.cosineSimilarity(queryEmbedResult.vector, question.embedding)
+                    offlineQueryVector != null -> {
+                        val offlineQuestionVec = if (question.embeddingSpace == EmbeddingSpaces.LOCAL_TRIGRAM &&
+                            question.embedding.isNotEmpty()
+                        ) {
+                            question.embedding
+                        } else {
+                            VectorUtils.generateDeterministicEmbedding("${question.title}\n${question.body}")
+                        }
+                        VectorUtils.cosineSimilarity(offlineQueryVector, offlineQuestionVec)
+                    }
+                    else -> null
+                }
+                score?.let {
+                    DuplicateMatch(
+                        matchedQuestion = question,
+                        similarityScore = it,
+                        existingAnswer = answer
+                    )
+                }
             }
             .filter { it.similarityScore > similarityThreshold }
             .maxByOrNull { it.similarityScore }

@@ -24,6 +24,13 @@ interface LectureRepository {
         courseCode: String,
         topK: Int = 3
     ): List<ScoredLectureChunk>
+    suspend fun searchRelevantChunksInSpace(
+        queryEmbedding: List<Float>,
+        querySpace: String,
+        fallbackOfflineQueryEmbedding: List<Float>? = null,
+        courseCode: String,
+        topK: Int = 3
+    ): List<ScoredLectureChunk> = searchRelevantChunks(queryEmbedding, courseCode, topK)
     suspend fun ensureSeeded()
     suspend fun upgradeSeedChunkEmbeddingsIfNeeded(embedFn: suspend (String) -> List<Float>?)
 }

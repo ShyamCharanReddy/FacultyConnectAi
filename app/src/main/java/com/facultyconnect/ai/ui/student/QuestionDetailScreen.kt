@@ -40,8 +40,8 @@ import com.facultyconnect.ai.ui.common.formatTimestamp
 
 @Composable
 fun QuestionDetailScreen(
-    onCitationClick: (subjectCode: String, citationLabel: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
+    onCitationClick: (subjectCode: String, citationLabel: String) -> Unit = { _, _ -> },
     viewModel: QuestionDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -50,13 +50,13 @@ fun QuestionDetailScreen(
         is UiState.Loading -> LoadingStateView(message = "Loading question thread...")
         is UiState.Error -> ErrorStateView(
             message = state.message,
-            onRetry = if (state.retryable) viewModel::loadRelevantLectureContext else null
+            onRetry = if (state.retryable) viewModel::retry else null
         )
         is UiState.Success -> {
             val data = state.data
             LazyColumn(
                 modifier = modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {

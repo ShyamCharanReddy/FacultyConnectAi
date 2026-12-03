@@ -5,6 +5,7 @@ import com.facultyconnect.ai.data.local.entity.AnnouncementEntity
 import com.facultyconnect.ai.data.local.entity.AnswerEntity
 import com.facultyconnect.ai.data.local.entity.FolderCommentEntity
 import com.facultyconnect.ai.data.local.entity.QuestionEntity
+import com.facultyconnect.ai.data.local.entity.StudentQueryLogEntity
 import com.facultyconnect.ai.data.local.entity.StudyMaterialEntity
 import com.facultyconnect.ai.data.local.entity.SubjectEntity
 import com.facultyconnect.ai.domain.model.QuestionStatus
@@ -45,6 +46,7 @@ data class SupabaseQuestionDto(
     val title: String,
     val body: String,
     @SerialName("author_name") val authorName: String,
+    @SerialName("author_id") val authorId: String? = null,
     @SerialName("created_at") val createdAt: Long,
     val status: String,
     val embedding: List<Float> = emptyList()
@@ -55,6 +57,7 @@ data class SupabaseAnswerDto(
     val id: String,
     @SerialName("question_id") val questionId: String,
     @SerialName("author_name") val authorName: String,
+    @SerialName("author_id") val authorId: String? = null,
     val content: String,
     @SerialName("created_at") val createdAt: Long,
     @SerialName("is_ai_draft") val isAiDraft: Boolean = false,
@@ -68,6 +71,7 @@ data class SupabaseFolderCommentDto(
     @SerialName("subject_code") val subjectCode: String,
     @SerialName("folder_category") val folderCategory: String,
     @SerialName("author_name") val authorName: String,
+    @SerialName("author_id") val authorId: String? = null,
     @SerialName("author_role") val authorRole: String,
     @SerialName("message_text") val messageText: String,
     @SerialName("image_uri") val imageUri: String? = null,
@@ -94,9 +98,23 @@ data class SupabaseAnnouncementCommentDto(
     val id: String,
     @SerialName("announcement_id") val announcementId: String,
     @SerialName("author_name") val authorName: String,
+    @SerialName("author_id") val authorId: String? = null,
     @SerialName("author_role") val authorRole: String,
     @SerialName("comment_text") val commentText: String,
     @SerialName("created_at") val createdAt: Long
+)
+
+@Serializable
+data class SupabaseStudentQueryLogDto(
+    val id: String,
+    @SerialName("subject_code") val subjectCode: String,
+    @SerialName("student_name") val studentName: String,
+    @SerialName("author_id") val authorId: String? = null,
+    @SerialName("query_text") val queryText: String,
+    @SerialName("matched_lecture_title") val matchedLectureTitle: String? = null,
+    @SerialName("similarity_score") val similarityScore: Float = 0f,
+    @SerialName("is_question_submission") val isQuestionSubmission: Boolean = false,
+    val timestamp: Long
 )
 
 fun SubjectEntity.toSupabaseDto(): SupabaseSubjectDto = SupabaseSubjectDto(
@@ -133,7 +151,7 @@ fun StudyMaterialEntity.toSupabaseDto(storageUrl: String? = null): SupabaseStudy
         updatedAt = updatedAt
     )
 
-fun SupabaseStudyMaterialDto.toEntity(): StudyMaterialEntity = StudyMaterialEntity(
+fun SupabaseStudyMaterialDto.toEntity(existingLocalUri: String? = null): StudyMaterialEntity = StudyMaterialEntity(
     id = id,
     subjectCode = subjectCode,
     subjectName = subjectName,
@@ -143,19 +161,20 @@ fun SupabaseStudyMaterialDto.toEntity(): StudyMaterialEntity = StudyMaterialEnti
     fileExtension = fileExtension,
     mimeType = mimeType,
     contentBody = contentBody,
-    localUri = localUri ?: storageUrl,
+    localUri = existingLocalUri?.takeIf { it.startsWith("content://") } ?: storageUrl ?: localUri,
     fileSizeLabel = fileSizeLabel,
     uploadedBy = uploadedBy,
     updatedAt = updatedAt,
     isDownloaded = false
 )
 
-fun QuestionEntity.toSupabaseDto(): SupabaseQuestionDto = SupabaseQuestionDto(
+fun QuestionEntity.toSupabaseDto(fallbackAuthorId: String? = null): SupabaseQuestionDto = SupabaseQuestionDto(
     id = id,
     courseCode = courseCode,
     title = title,
     body = body,
     authorName = authorName,
+    authorId = authorId ?: fallbackAuthorId,
     createdAt = createdAt,
     status = status.name,
     embedding = embedding
@@ -167,15 +186,17 @@ fun SupabaseQuestionDto.toEntity(): QuestionEntity = QuestionEntity(
     title = title,
     body = body,
     authorName = authorName,
+    authorId = authorId,
     createdAt = createdAt,
     status = QuestionStatus.entries.firstOrNull { it.name == status } ?: QuestionStatus.PENDING_REVIEW,
     embedding = embedding
 )
 
-fun AnswerEntity.toSupabaseDto(): SupabaseAnswerDto = SupabaseAnswerDto(
+fun AnswerEntity.toSupabaseDto(fallbackAuthorId: String? = null): SupabaseAnswerDto = SupabaseAnswerDto(
     id = id,
     questionId = questionId,
     authorName = authorName,
+    authorId = authorId ?: fallbackAuthorId,
     content = content,
     createdAt = createdAt,
     isAiDraft = isAiDraft,
@@ -187,6 +208,7 @@ fun SupabaseAnswerDto.toEntity(): AnswerEntity = AnswerEntity(
     id = id,
     questionId = questionId,
     authorName = authorName,
+    authorId = authorId,
     content = content,
     createdAt = createdAt,
     isAiDraft = isAiDraft,
@@ -194,11 +216,12 @@ fun SupabaseAnswerDto.toEntity(): AnswerEntity = AnswerEntity(
     citedSources = citedSources
 )
 
-fun FolderCommentEntity.toSupabaseDto(): SupabaseFolderCommentDto = SupabaseFolderCommentDto(
+fun FolderCommentEntity.toSupabaseDto(fallbackAuthorId: String? = null): SupabaseFolderCommentDto = SupabaseFolderCommentDto(
     id = id,
     subjectCode = subjectCode,
     folderCategory = folderCategory,
     authorName = authorName,
+    authorId = authorId ?: fallbackAuthorId,
     authorRole = authorRole,
     messageText = messageText,
     imageUri = imageUri,
@@ -210,6 +233,7 @@ fun SupabaseFolderCommentDto.toEntity(): FolderCommentEntity = FolderCommentEnti
     subjectCode = subjectCode,
     folderCategory = folderCategory,
     authorName = authorName,
+    authorId = authorId,
     authorRole = authorRole,
     messageText = messageText,
     imageUri = imageUri,
@@ -246,11 +270,12 @@ fun SupabaseAnnouncementDto.toEntity(existingIsRead: Boolean = false): Announcem
         isReadByStudent = existingIsRead
     )
 
-fun AnnouncementCommentEntity.toSupabaseDto(): SupabaseAnnouncementCommentDto =
+fun AnnouncementCommentEntity.toSupabaseDto(fallbackAuthorId: String? = null): SupabaseAnnouncementCommentDto =
     SupabaseAnnouncementCommentDto(
         id = id,
         announcementId = announcementId,
         authorName = authorName,
+        authorId = authorId ?: fallbackAuthorId,
         authorRole = authorRole,
         commentText = commentText,
         createdAt = createdAt
@@ -261,7 +286,34 @@ fun SupabaseAnnouncementCommentDto.toEntity(): AnnouncementCommentEntity =
         id = id,
         announcementId = announcementId,
         authorName = authorName,
+        authorId = authorId,
         authorRole = authorRole,
         commentText = commentText,
         createdAt = createdAt
+    )
+
+fun StudentQueryLogEntity.toSupabaseDto(fallbackAuthorId: String? = null): SupabaseStudentQueryLogDto =
+    SupabaseStudentQueryLogDto(
+        id = id,
+        subjectCode = subjectCode,
+        studentName = studentName,
+        authorId = authorId ?: fallbackAuthorId,
+        queryText = queryText,
+        matchedLectureTitle = matchedLectureTitle,
+        similarityScore = similarityScore,
+        isQuestionSubmission = isQuestionSubmission,
+        timestamp = timestamp
+    )
+
+fun SupabaseStudentQueryLogDto.toEntity(): StudentQueryLogEntity =
+    StudentQueryLogEntity(
+        id = id,
+        subjectCode = subjectCode,
+        studentName = studentName,
+        authorId = authorId,
+        queryText = queryText,
+        matchedLectureTitle = matchedLectureTitle,
+        similarityScore = similarityScore,
+        isQuestionSubmission = isQuestionSubmission,
+        timestamp = timestamp
     )

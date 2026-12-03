@@ -11,9 +11,12 @@ import com.facultyconnect.ai.domain.model.AnnouncementThread
 import com.facultyconnect.ai.domain.model.UserRole
 import com.facultyconnect.ai.domain.repository.AnnouncementsRepository
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
+import com.facultyconnect.ai.domain.repository.SessionPreferences
 import com.facultyconnect.ai.domain.repository.SupabaseSyncRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import java.util.UUID
 import javax.inject.Inject
@@ -23,13 +26,20 @@ import javax.inject.Singleton
 class AnnouncementsRepositoryImpl @Inject constructor(
     private val announcementDao: AnnouncementDao,
     private val seedSynchronizer: SeedSynchronizer,
-    private val supabaseSyncRepository: SupabaseSyncRepository
+    private val supabaseSyncRepository: SupabaseSyncRepository,
+    private val sessionPreferences: SessionPreferences
 ) : AnnouncementsRepository {
 
     constructor(
         announcementDao: AnnouncementDao,
         seedSynchronizer: SeedSynchronizer
-    ) : this(announcementDao, seedSynchronizer, NoOpSupabaseSyncRepository)
+    ) : this(announcementDao, seedSynchronizer, NoOpSupabaseSyncRepository, EmptyPrefs)
+
+    constructor(
+        announcementDao: AnnouncementDao,
+        seedSynchronizer: SeedSynchronizer,
+        supabaseSyncRepository: SupabaseSyncRepository
+    ) : this(announcementDao, seedSynchronizer, supabaseSyncRepository, EmptyPrefs)
 
     override fun observeUnreadCount(): Flow<Int> =
         announcementDao.observeUnreadCount()
@@ -150,12 +160,24 @@ class AnnouncementsRepositoryImpl @Inject constructor(
             id = "ann-cmt-${UUID.randomUUID()}",
             announcementId = announcementId,
             authorName = authorName.trim().ifBlank { authorRole.name },
+            authorId = sessionPreferences.currentUserIdFlow.first(),
             authorRole = authorRole.name,
             commentText = cleanText,
             createdAt = System.currentTimeMillis()
         )
         announcementDao.insertComment(entity)
-        supabaseSyncRepository?.pushAnnouncementComment(entity)
+        supabaseSyncRepository.pushAnnouncementComment(entity)
         return Result.success(Unit)
+    }
+
+    private companion object EmptyPrefs : SessionPreferences {
+        override val currentUserIdFlow: Flow<String?> = flowOf(null)
+        override val userRoleFlow: Flow<UserRole> = flowOf(UserRole.STUDENT)
+        override val accessTokenFlow: Flow<String?> = flowOf(null)
+        override suspend fun getAccessToken(): String? = null
+        override suspend fun getRefreshToken(): String? = null
+        override suspend fun saveSession(userId: String, role: UserRole) = Unit
+        override suspend fun saveAuthTokens(accessToken: String?, refreshToken: String?) = Unit
+        override suspend fun clearSession() = Unit
     }
 }

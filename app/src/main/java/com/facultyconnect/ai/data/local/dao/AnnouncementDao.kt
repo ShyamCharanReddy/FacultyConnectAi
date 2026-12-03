@@ -1,9 +1,8 @@
 package com.facultyconnect.ai.data.local.dao
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import com.facultyconnect.ai.data.local.entity.AnnouncementCommentEntity
 import com.facultyconnect.ai.data.local.entity.AnnouncementEntity
 import kotlinx.coroutines.flow.Flow
@@ -35,10 +34,10 @@ interface AnnouncementDao {
     @Query("SELECT * FROM announcements ORDER BY isPinned DESC, createdAt DESC")
     suspend fun getAllAnnouncements(): List<AnnouncementEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAnnouncement(announcement: AnnouncementEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAnnouncements(announcements: List<AnnouncementEntity>)
 
     @Query("DELETE FROM announcements WHERE id = :announcementId")
@@ -59,9 +58,12 @@ interface AnnouncementDao {
     @Query("SELECT * FROM announcement_comments ORDER BY createdAt ASC")
     suspend fun getAllComments(): List<AnnouncementCommentEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertComment(comment: AnnouncementCommentEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertComments(comments: List<AnnouncementCommentEntity>)
+
+    @Query("DELETE FROM announcement_comments WHERE id = :commentId")
+    suspend fun deleteCommentById(commentId: String)
 }

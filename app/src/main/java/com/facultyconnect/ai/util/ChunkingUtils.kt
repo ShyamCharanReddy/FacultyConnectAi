@@ -17,6 +17,8 @@ object ChunkingUtils {
         chunkSize: Int = 650,
         overlap: Int = 100
     ): List<TextChunk> {
+        require(chunkSize > 0) { "chunkSize must be positive (was $chunkSize)" }
+        require(overlap in 0 until chunkSize) { "overlap must be in 0 until chunkSize ($chunkSize)" }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return emptyList()
         if (trimmed.length <= chunkSize) {

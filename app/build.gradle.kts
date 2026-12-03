@@ -13,6 +13,9 @@ val localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
+fun escapeForBuildConfig(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
 val geminiApiKey: String = localProperties.getProperty("GEMINI_API_KEY") ?: ""
 val supabaseUrl: String = (localProperties.getProperty("SUPABASE_URL") ?: "")
     .trim()
@@ -48,9 +51,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
-        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "SUPABASE_URL", "\"${escapeForBuildConfig(supabaseUrl)}\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${escapeForBuildConfig(supabaseAnonKey)}\"")
     }
 
     if (hasReleaseSigning) {
@@ -67,10 +69,12 @@ android {
     buildTypes {
         debug {
             val debugInviteCode = facultyInviteCodeProp.ifBlank { "FACULTY-2026" }
-            buildConfigField("String", "FACULTY_INVITE_CODE", "\"$debugInviteCode\"")
+            buildConfigField("String", "GEMINI_API_KEY", "\"${escapeForBuildConfig(geminiApiKey)}\"")
+            buildConfigField("String", "FACULTY_INVITE_CODE", "\"${escapeForBuildConfig(debugInviteCode)}\"")
         }
         release {
-            buildConfigField("String", "FACULTY_INVITE_CODE", "\"$facultyInviteCodeProp\"")
+            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            buildConfigField("String", "FACULTY_INVITE_CODE", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             if (hasReleaseSigning) {
@@ -89,6 +93,22 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+gradle.taskGraph.whenReady {
+    val buildingReleaseBundle = allTasks.any {
+        it.path.endsWith(":bundleRelease") || it.name == "bundleRelease"
+    }
+    if (buildingReleaseBundle && !hasReleaseSigning) {
+        throw GradleException(
+            "Signed release bundle requires RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, " +
+                "RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD in local.properties or environment variables."
+        )
     }
 }
 

@@ -205,6 +205,21 @@ object DocumentBinaryGenerator {
                     '\\' -> append("\\\\")
                     '(' -> append("\\(")
                     ')' -> append("\\)")
+                    '•' -> append('*')
+                    '—', '–' -> append('-')
+                    '’', '‘' -> append('\'')
+                    '“', '”' -> append('"')
+                    '…' -> append("...")
+                    '×' -> append('x')
+                    '÷' -> append('/')
+                    '≤' -> append("<=")
+                    '≥' -> append(">=")
+                    '≠' -> append("!=")
+                    '≈' -> append('~')
+                    '→' -> append("->")
+                    '←' -> append("<-")
+                    '°' -> append(" deg")
+                    '\u00A0' -> append(' ')
                     else -> if (ch.code in 32..126) append(ch) else append(' ')
                 }
             }
@@ -214,6 +229,10 @@ object DocumentBinaryGenerator {
     private fun escapeXml(input: String): String {
         return buildString {
             for (ch in input) {
+                val code = ch.code
+                val isValidXmlChar = code == 0x09 || code == 0x0A || code == 0x0D ||
+                    (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD)
+                if (!isValidXmlChar) continue
                 when (ch) {
                     '&' -> append("&amp;")
                     '<' -> append("&lt;")

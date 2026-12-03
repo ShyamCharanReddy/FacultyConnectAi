@@ -10,6 +10,7 @@ import com.facultyconnect.ai.data.local.entity.toDomain
 import com.facultyconnect.ai.domain.model.Subject
 import com.facultyconnect.ai.domain.repository.SubjectRepository
 import com.facultyconnect.ai.domain.repository.SupabaseSyncRepository
+import com.facultyconnect.ai.util.runSuspendCatching
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -54,7 +55,7 @@ class SubjectRepositoryImpl @Inject constructor(
         name: String,
         description: String,
         createdBy: String
-    ): Result<Subject> = runCatching {
+    ): Result<Subject> = runSuspendCatching {
         databaseSeeder.ensureSeeded()
         val cleanCode = code.trim().uppercase()
         val cleanName = name.trim().ifBlank { cleanCode }
@@ -72,7 +73,7 @@ class SubjectRepositoryImpl @Inject constructor(
         entity.toDomain()
     }
 
-    override suspend fun deleteSubject(code: String): Result<Unit> = runCatching {
+    override suspend fun deleteSubject(code: String): Result<Unit> = runSuspendCatching {
         databaseSeeder.ensureSeeded()
         val cleanCode = code.trim().uppercase()
         subjectDao.deleteSubjectByCode(cleanCode)

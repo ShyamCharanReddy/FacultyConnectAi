@@ -8,6 +8,7 @@ import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.LectureRepository
 import com.facultyconnect.ai.domain.repository.QueryLogRepository
 import com.facultyconnect.ai.domain.repository.StudyMaterialRepository
+import com.facultyconnect.ai.util.runSuspendCatching
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 
@@ -26,7 +27,7 @@ class GenerateUnitQuizUseCase @Inject constructor(
         subjectCode: String,
         folderCategory: FolderCategory,
         mode: UnitQuizMode = UnitQuizMode.QUICK_CHECK
-    ): Result<UnitQuizGenerationResult> = runCatching {
+    ): Result<UnitQuizGenerationResult> = runSuspendCatching {
         val cleanSubject = subjectCode.trim().uppercase()
         val unitMaterials = studyMaterialRepository.getMaterialsBySubjectAndFolder(
             cleanSubject,
@@ -66,7 +67,7 @@ class GenerateUnitQuizUseCase @Inject constructor(
             if (aiResult != null && aiResult.isFromRemoteModel && aiResult.text.isNotBlank()) {
                 val parsed = parseQuizJson(aiResult.text)
                 if (parsed.size >= 5) {
-                    return@runCatching UnitQuizGenerationResult(
+                    return@runSuspendCatching UnitQuizGenerationResult(
                         subjectCode = cleanSubject,
                         folderCategory = folderCategory,
                         questions = parsed.take(5),

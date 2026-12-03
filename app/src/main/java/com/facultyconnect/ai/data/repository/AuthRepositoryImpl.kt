@@ -4,8 +4,11 @@ import com.facultyconnect.ai.BuildConfig
 import com.facultyconnect.ai.data.local.dao.UserDao
 import com.facultyconnect.ai.data.local.entity.UserEntity
 import com.facultyconnect.ai.data.local.entity.toDomain
+import com.facultyconnect.ai.data.remote.SupabaseAccountApi
 import com.facultyconnect.ai.data.remote.SupabaseAuthApi
 import com.facultyconnect.ai.data.remote.SupabaseRestApi
+import com.facultyconnect.ai.data.remote.TokenRefreshManager
+import com.facultyconnect.ai.data.remote.dto.SupabaseAuthRegisterRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseAuthResponseDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseRecoverRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseRefreshRequest
@@ -20,14 +23,19 @@ import com.facultyconnect.ai.domain.repository.EmailConfirmationPendingException
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
 import com.facultyconnect.ai.domain.repository.SessionPreferences
 import com.facultyconnect.ai.domain.repository.SupabaseSyncRepository
+import com.facultyconnect.ai.domain.repository.WorkspaceCleaner
 import com.facultyconnect.ai.util.PasswordHasher
+import com.facultyconnect.ai.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Response
 import java.io.IOException
 import java.util.UUID
@@ -42,11 +50,40 @@ class AuthRepositoryImpl @Inject constructor(
     private val seedSynchronizer: SeedSynchronizer,
     private val supabaseAuthApi: SupabaseAuthApi,
     private val supabaseRestApi: SupabaseRestApi,
+    private val supabaseAccountApi: SupabaseAccountApi,
+    private val tokenRefreshManager: TokenRefreshManager,
     private val supabaseSyncRepository: SupabaseSyncRepository,
+    private val workspaceCleaner: WorkspaceCleaner,
     @param:Named("supabaseUrl") private val supabaseUrl: String,
     @param:Named("supabaseAnonKey") private val supabaseAnonKey: String,
     @param:Named("facultyInviteCode") private val configuredInviteCode: String
 ) : AuthRepository {
+
+    constructor(
+        userDao: UserDao,
+        sessionPreferences: SessionPreferences,
+        seedSynchronizer: SeedSynchronizer,
+        supabaseAuthApi: SupabaseAuthApi,
+        supabaseRestApi: SupabaseRestApi,
+        supabaseSyncRepository: SupabaseSyncRepository,
+        supabaseUrl: String,
+        supabaseAnonKey: String,
+        configuredInviteCode: String,
+        supabaseAccountApi: SupabaseAccountApi = NoOpAccountApi
+    ) : this(
+        userDao = userDao,
+        sessionPreferences = sessionPreferences,
+        seedSynchronizer = seedSynchronizer,
+        supabaseAuthApi = supabaseAuthApi,
+        supabaseRestApi = supabaseRestApi,
+        supabaseAccountApi = supabaseAccountApi,
+        tokenRefreshManager = TokenRefreshManager(supabaseAuthApi, sessionPreferences, supabaseAnonKey),
+        supabaseSyncRepository = supabaseSyncRepository,
+        workspaceCleaner = NoOpWorkspaceCleaner,
+        supabaseUrl = supabaseUrl,
+        supabaseAnonKey = supabaseAnonKey,
+        configuredInviteCode = configuredInviteCode
+    )
 
     constructor(
         userDao: UserDao,
@@ -59,7 +96,10 @@ class AuthRepositoryImpl @Inject constructor(
         seedSynchronizer = seedSynchronizer,
         supabaseAuthApi = NoOpAuthApi,
         supabaseRestApi = NoOpRestApi,
+        supabaseAccountApi = NoOpAccountApi,
+        tokenRefreshManager = TokenRefreshManager(NoOpAuthApi, sessionPreferences, ""),
         supabaseSyncRepository = NoOpSupabaseSyncRepository,
+        workspaceCleaner = NoOpWorkspaceCleaner,
         supabaseUrl = "",
         supabaseAnonKey = "",
         configuredInviteCode = configuredInviteCode
@@ -94,12 +134,13 @@ class AuthRepositoryImpl @Inject constructor(
         role: UserRole,
         departmentOrCourse: String,
         facultyInviteCode: String
-    ): Result<User> = runCatching {
+    ): Result<User> = runSuspendCatching {
         seedSynchronizer.ensureReady()
 
         val cleanName = fullName.trim()
         val cleanEmail = email.trim().lowercase()
         val cleanCourse = departmentOrCourse.trim().uppercase().ifBlank { "GENERAL" }
+        val cleanInvite = facultyInviteCode.trim()
 
         require(cleanName.isNotBlank()) { "Full name is required." }
         require(EMAIL_REGEX.matches(cleanEmail)) { "Enter a valid institutional email address." }
@@ -108,8 +149,12 @@ class AuthRepositoryImpl @Inject constructor(
         }
 
         if (role == UserRole.FACULTY) {
-            val verified = verifyFacultyEligibility(cleanEmail, facultyInviteCode)
-            if (!verified) {
+            if (cleanInvite.isBlank()) {
+                throw IllegalArgumentException(
+                    "Valid institutional Faculty Invite Code required for Faculty registration."
+                )
+            }
+            if (!isSupabaseAuthEnabled && !verifyFacultyEligibility(cleanInvite)) {
                 throw IllegalArgumentException(
                     "Valid institutional Faculty Invite Code required for Faculty registration."
                 )
@@ -118,16 +163,15 @@ class AuthRepositoryImpl @Inject constructor(
 
         if (isSupabaseAuthEnabled) {
             try {
-                val response = supabaseAuthApi.signUp(
+                val response = supabaseAccountApi.register(
                     apiKey = supabaseAnonKey,
-                    request = SupabaseSignUpRequest(
+                    request = SupabaseAuthRegisterRequest(
                         email = cleanEmail,
                         password = password,
-                        data = SupabaseUserMetadataDto(
-                            fullName = cleanName,
-                            role = role.name,
-                            departmentOrCourse = cleanCourse
-                        )
+                        fullName = cleanName,
+                        role = role.name,
+                        departmentOrCourse = cleanCourse,
+                        facultyInviteCode = cleanInvite.takeIf { role == UserRole.FACULTY && it.isNotBlank() }
                     )
                 )
 
@@ -137,31 +181,49 @@ class AuthRepositoryImpl @Inject constructor(
                     )
                 }
 
-                val authBody = response.body()
+                var authBody = response.body()
                     ?: throw IllegalStateException("Empty sign-up response from Supabase.")
-                val remoteUser = authBody.resolvedUser()
+                var remoteUser = authBody.resolvedUser()
+                var accessToken = authBody.accessToken?.takeIf { it.isNotBlank() }
+                if (accessToken == null) {
+                    val signInResp = supabaseAuthApi.signInWithPassword(
+                        apiKey = supabaseAnonKey,
+                        request = SupabaseSignInRequest(email = cleanEmail, password = password)
+                    )
+                    if (signInResp.isSuccessful) {
+                        signInResp.body()?.let { signedIn ->
+                            authBody = signedIn
+                            remoteUser = signedIn.resolvedUser() ?: remoteUser
+                            accessToken = signedIn.accessToken?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                }
+                val finalAccessToken = accessToken
+                    ?: throw EmailConfirmationPendingException(
+                        "Account created! Please check your email to confirm your address before signing in."
+                    )
                 val userId = remoteUser?.id ?: "user-${UUID.randomUUID()}"
-                val accessToken = authBody.accessToken?.takeIf { it.isNotBlank() }
+
+                val verifiedRoleName = remoteUser?.appMetadata?.role
+                    ?: remoteUser?.userMetadata?.role
+                    ?: role.name
+                val verifiedRole = UserRole.entries.firstOrNull {
+                    it.name.equals(verifiedRoleName, ignoreCase = true)
+                } ?: UserRole.STUDENT
 
                 val entity = UserEntity(
                     id = userId,
                     fullName = cleanName,
                     email = cleanEmail,
                     passwordHash = PasswordHasher.hashPassword(password),
-                    role = role.name,
+                    role = verifiedRole.name,
                     departmentOrCourse = cleanCourse,
                     createdAt = System.currentTimeMillis()
                 )
                 userDao.upsertUser(entity)
 
-                if (accessToken == null) {
-                    throw EmailConfirmationPendingException(
-                        "Account created! Please check your email to confirm your address before signing in."
-                    )
-                }
-
-                sessionPreferences.saveSession(entity.id, role)
-                sessionPreferences.saveAuthTokens(accessToken, authBody.refreshToken)
+                sessionPreferences.saveAuthTokens(finalAccessToken, authBody.refreshToken)
+                sessionPreferences.saveSession(entity.id, verifiedRole)
                 supabaseSyncRepository.pushPublicUserProfile(
                     id = entity.id,
                     fullName = entity.fullName,
@@ -169,14 +231,16 @@ class AuthRepositoryImpl @Inject constructor(
                     role = entity.role,
                     departmentOrCourse = entity.departmentOrCourse,
                     createdAt = entity.createdAt,
-                    bearerToken = accessToken
+                    bearerToken = finalAccessToken
                 )
-                runCatching { supabaseSyncRepository.syncNow() }
-                return@runCatching entity.toDomain()
+                runSuspendCatching { supabaseSyncRepository.syncNow() }
+                return@runSuspendCatching entity.toDomain()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: IOException) {
-                // Offline fallback to local Room account registration
+            } catch (se: SerializationException) {
+                throw IllegalStateException("Unexpected network response — check your connection.", se)
+            } catch (io: IOException) {
+                throw IllegalStateException("Internet connection required to create a cloud account.", io)
             }
         }
 
@@ -210,7 +274,7 @@ class AuthRepositoryImpl @Inject constructor(
     override suspend fun login(
         email: String,
         password: String
-    ): Result<User> = runCatching {
+    ): Result<User> = runSuspendCatching {
         seedSynchronizer.ensureReady()
 
         val cleanEmail = email.trim().lowercase()
@@ -237,7 +301,7 @@ class AuthRepositoryImpl @Inject constructor(
                     ?: throw IllegalStateException("Missing user profile in Supabase response.")
 
                 val metadata = remoteUser.userMetadata
-                val publicProfile = runCatching {
+                val publicProfile = runSuspendCatching {
                     supabaseRestApi.fetchPublicUser(
                         apiKey = supabaseAnonKey,
                         auth = "Bearer $accessToken",
@@ -245,7 +309,8 @@ class AuthRepositoryImpl @Inject constructor(
                     ).firstOrNull()
                 }.getOrNull()
 
-                val resolvedRoleName = metadata?.role
+                val resolvedRoleName = remoteUser.appMetadata?.role
+                    ?: metadata?.role
                     ?: publicProfile?.role
                     ?: UserRole.STUDENT.name
                 val resolvedRole = UserRole.entries.firstOrNull {
@@ -269,8 +334,8 @@ class AuthRepositoryImpl @Inject constructor(
                     createdAt = publicProfile?.createdAt ?: System.currentTimeMillis()
                 )
                 userDao.upsertUser(entity)
-                sessionPreferences.saveSession(entity.id, resolvedRole)
                 sessionPreferences.saveAuthTokens(accessToken, authBody.refreshToken)
+                sessionPreferences.saveSession(entity.id, resolvedRole)
 
                 supabaseSyncRepository.pushPublicUserProfile(
                     id = entity.id,
@@ -281,10 +346,12 @@ class AuthRepositoryImpl @Inject constructor(
                     createdAt = entity.createdAt,
                     bearerToken = accessToken
                 )
-                runCatching { supabaseSyncRepository.syncNow() }
-                return@runCatching entity.toDomain()
+                runSuspendCatching { supabaseSyncRepository.syncNow() }
+                return@runSuspendCatching entity.toDomain()
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (se: SerializationException) {
+                throw IllegalStateException("Unexpected network response — check your connection.", se)
             } catch (_: IOException) {
                 // Network offline -> fall back cleanly to local Room credential verification
             }
@@ -302,7 +369,7 @@ class AuthRepositoryImpl @Inject constructor(
         domainUser
     }
 
-    override suspend fun sendPasswordReset(email: String): Result<Unit> = runCatching {
+    override suspend fun sendPasswordReset(email: String): Result<Unit> = runSuspendCatching {
         val cleanEmail = email.trim().lowercase()
         require(EMAIL_REGEX.matches(cleanEmail)) { "Enter your registered email address first." }
         if (!isSupabaseAuthEnabled) {
@@ -313,7 +380,7 @@ class AuthRepositoryImpl @Inject constructor(
             request = SupabaseRecoverRequest(email = cleanEmail)
         )
         if (!response.isSuccessful) {
-            val rawErr = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+            val rawErr = runSuspendCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
             val parsed = parseErrorJson(rawErr)
             throw IllegalStateException(parsed ?: "Unable to send password reset email (HTTP ${response.code()}).")
         }
@@ -322,37 +389,72 @@ class AuthRepositoryImpl @Inject constructor(
     override suspend fun logout() {
         val accessToken = sessionPreferences.getAccessToken()?.takeIf { it.isNotBlank() }
         if (isSupabaseAuthEnabled && accessToken != null) {
-            runCatching {
+            runSuspendCatching {
                 supabaseAuthApi.logout(
                     apiKey = supabaseAnonKey,
                     bearer = "Bearer $accessToken"
                 )
             }
         }
+        workspaceCleaner.clearOnLogout()
         sessionPreferences.clearSession()
     }
 
-    private suspend fun verifyFacultyEligibility(email: String, enteredInviteCode: String): Boolean {
-        val domain = email.substringAfter('@', "")
-        val isFacultyDomain = domain.startsWith("faculty.") ||
-            domain.contains(".faculty.") ||
-            (domain.endsWith(".edu.in") && domain.contains("faculty"))
-        if (isFacultyDomain) return true
+    override suspend fun deleteAccount(): Result<Unit> = runSuspendCatching {
+        if (isSupabaseAuthEnabled) {
+            val activeUserId = sessionPreferences.currentUserIdFlow.first()
+            val accessToken = sessionPreferences.getAccessToken()?.takeIf { it.isNotBlank() }
+            val isLocalOnlyUser = accessToken == null && activeUserId != null &&
+                (activeUserId.startsWith("user-") || activeUserId.startsWith("seed-"))
 
+            if (!isLocalOnlyUser) {
+                val token = accessToken
+                    ?: throw IllegalStateException("Please sign in online to permanently delete your cloud account.")
+
+                var response = supabaseAccountApi.deleteAccount(
+                    apiKey = supabaseAnonKey,
+                    bearer = "Bearer $token"
+                )
+                if (response.code() == 401) {
+                    val refreshed = tokenRefreshManager.refreshAccessToken(token)
+                    if (refreshed != null) {
+                        response = supabaseAccountApi.deleteAccount(
+                            apiKey = supabaseAnonKey,
+                            bearer = "Bearer $refreshed"
+                        )
+                    }
+                }
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(
+                        if (response.code() == 401) {
+                            "Session expired — please sign in again before deleting your cloud account."
+                        } else {
+                            "Unable to delete cloud account right now (HTTP ${response.code()})."
+                        }
+                    )
+                }
+            }
+        }
+        workspaceCleaner.clearOnLogout()
+        sessionPreferences.clearSession()
+    }
+
+    private suspend fun verifyFacultyEligibility(enteredInviteCode: String): Boolean {
         val cleanInvite = enteredInviteCode.trim()
         if (cleanInvite.isBlank()) return false
 
         if (isSupabaseAuthEnabled) {
-            val rpcResult = runCatching {
+            return try {
                 val resp = supabaseRestApi.verifyFacultyInvite(
                     apiKey = supabaseAnonKey,
                     auth = "Bearer $supabaseAnonKey",
                     request = SupabaseVerifyInviteRequest(cleanInvite)
                 )
-                if (resp.isSuccessful) resp.body() == true else null
-            }.getOrNull()
-            if (rpcResult != null) {
-                return rpcResult
+                resp.isSuccessful && resp.body() == true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
             }
         }
 
@@ -371,13 +473,25 @@ class AuthRepositoryImpl @Inject constructor(
         if (rawBody.isBlank()) return null
         return runCatching {
             val parsed = json.decodeFromString<SupabaseAuthResponseDto>(rawBody)
-            parsed.errorDescription ?: parsed.msg ?: parsed.message
+            parsed.errorDescription ?: parsed.error ?: parsed.msg ?: parsed.message
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     companion object {
         const val MIN_PASSWORD_LENGTH = 8
         val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
+        private object NoOpWorkspaceCleaner : WorkspaceCleaner {
+            override suspend fun clearOnLogout() = Unit
+        }
+
+        private object NoOpAccountApi : SupabaseAccountApi {
+            override suspend fun register(apiKey: String, request: SupabaseAuthRegisterRequest) =
+                Response.success(SupabaseAuthResponseDto())
+
+            override suspend fun deleteAccount(apiKey: String, bearer: String) =
+                Response.success(Unit)
+        }
 
         private object NoOpAuthApi : SupabaseAuthApi {
             override suspend fun signUp(apiKey: String, request: SupabaseSignUpRequest) =
@@ -408,17 +522,25 @@ class AuthRepositoryImpl @Inject constructor(
             override suspend fun upsertStudyMaterials(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseStudyMaterialDto>) = Response.success(Unit)
             override suspend fun deleteStudyMaterial(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
             override suspend fun uploadStudyMaterialFile(apiKey: String, auth: String, objectPath: String, body: okhttp3.RequestBody) = Response.success(Unit)
+            override suspend fun downloadStudyMaterialFile(apiKey: String, auth: String, objectPath: String) =
+                Response.error<okhttp3.ResponseBody>(404, "".toResponseBody(null))
+            override suspend fun deleteStudyMaterialFile(apiKey: String, auth: String, objectPath: String) =
+                Response.success(Unit)
             override suspend fun fetchQuestions(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseQuestionDto>()
             override suspend fun upsertQuestions(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseQuestionDto>) = Response.success(Unit)
+            override suspend fun deleteQuestion(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
             override suspend fun fetchAnswers(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseAnswerDto>()
             override suspend fun upsertAnswers(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseAnswerDto>) = Response.success(Unit)
             override suspend fun fetchFolderComments(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseFolderCommentDto>()
             override suspend fun upsertFolderComments(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseFolderCommentDto>) = Response.success(Unit)
+            override suspend fun deleteFolderComment(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
             override suspend fun fetchAnnouncements(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementDto>()
             override suspend fun upsertAnnouncements(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementDto>) = Response.success(Unit)
             override suspend fun deleteAnnouncement(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
             override suspend fun fetchAnnouncementComments(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementCommentDto>()
             override suspend fun upsertAnnouncementComments(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementCommentDto>) = Response.success(Unit)
+            override suspend fun fetchStudentQueryLogs(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseStudentQueryLogDto>()
+            override suspend fun upsertStudentQueryLogs(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseStudentQueryLogDto>) = Response.success(Unit)
         }
     }
 }

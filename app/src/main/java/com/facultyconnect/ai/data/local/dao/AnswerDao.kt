@@ -31,6 +31,9 @@ interface AnswerDao {
     @Update
     suspend fun updateAnswer(answer: AnswerEntity)
 
+    @Query("DELETE FROM answers WHERE id = :answerId")
+    suspend fun deleteAnswerById(answerId: String)
+
     @Query("SELECT COUNT(*) FROM answers")
     suspend fun countAnswers(): Int
 }

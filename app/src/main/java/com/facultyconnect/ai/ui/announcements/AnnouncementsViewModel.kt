@@ -13,6 +13,7 @@ import com.facultyconnect.ai.domain.repository.SeedSynchronizer
 import com.facultyconnect.ai.domain.repository.SubjectRepository
 import com.facultyconnect.ai.ui.common.UiState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,31 +44,35 @@ class AnnouncementsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val selectedSubjectFilter = MutableStateFlow("ALL")
+    private val retryTrigger = MutableStateFlow(0)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val filteredThreadsFlow = selectedSubjectFilter.flatMapLatest { filter ->
         announcementsRepository.observeAnnouncementThreads(filter)
     }
 
-    val uiState: StateFlow<UiState<AnnouncementsData>> = combine(
-        subjectRepository.observeAllSubjects(),
-        selectedSubjectFilter,
-        filteredThreadsFlow,
-        authRepository.currentUserFlow,
-        announcementsRepository.observeUnreadCount()
-    ) { subjects, activeFilter, threads, user, unread ->
-        UiState.Success(
-            AnnouncementsData(
-                subjects = subjects,
-                selectedSubjectFilter = activeFilter,
-                threads = threads,
-                currentUserRole = user?.role ?: UserRole.STUDENT,
-                currentUserName = user?.fullName ?: "User",
-                unreadCount = unread
-            )
-        ) as UiState<AnnouncementsData>
-    }.catch { error ->
-        emit(UiState.Error(error.message ?: "Failed to load announcements."))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<UiState<AnnouncementsData>> = retryTrigger.flatMapLatest {
+        combine(
+            subjectRepository.observeAllSubjects(),
+            selectedSubjectFilter,
+            filteredThreadsFlow,
+            authRepository.currentUserFlow,
+            announcementsRepository.observeUnreadCount()
+        ) { subjects, activeFilter, threads, user, unread ->
+            UiState.Success(
+                AnnouncementsData(
+                    subjects = subjects,
+                    selectedSubjectFilter = activeFilter,
+                    threads = threads,
+                    currentUserRole = user?.role ?: UserRole.STUDENT,
+                    currentUserName = user?.fullName ?: "User",
+                    unreadCount = unread
+                )
+            ) as UiState<AnnouncementsData>
+        }.catch { error ->
+            emit(UiState.Error(error.message ?: "Failed to load announcements."))
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -75,8 +80,18 @@ class AnnouncementsViewModel @Inject constructor(
     )
 
     init {
+        ensureSeedSafe()
+    }
+
+    private fun ensureSeedSafe() {
         viewModelScope.launch {
-            seedSynchronizer.ensureReady()
+            try {
+                seedSynchronizer.ensureReady()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep Room collection active offline.
+            }
         }
     }
 
@@ -170,8 +185,7 @@ class AnnouncementsViewModel @Inject constructor(
     }
 
     fun retry() {
-        viewModelScope.launch {
-            seedSynchronizer.ensureReady()
-        }
+        ensureSeedSafe()
+        retryTrigger.value++
     }
 }

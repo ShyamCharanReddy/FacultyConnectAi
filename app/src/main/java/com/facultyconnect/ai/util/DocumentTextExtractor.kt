@@ -23,7 +23,9 @@ object DocumentTextExtractor {
 
     const val MAX_EXTRACTED_CHARS = 100_000
     private const val MAX_PDF_PAGES = 25
-    private const val MAX_READ_BYTES = 25 * 1024 * 1024
+    private const val MAX_READ_BYTES = 8 * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 200
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
 
     suspend fun extractFromUri(
         context: Context,
@@ -31,7 +33,7 @@ object DocumentTextExtractor {
         mimeType: String,
         fileName: String
     ): String = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 extractFromStream(stream, mimeType, fileName)
             }
@@ -63,52 +65,65 @@ object DocumentTextExtractor {
 
     internal fun extractPptxText(bytes: ByteArray): String {
         val slideRegex = Regex("^ppt/slides/slide(\\d+)\\.xml$", RegexOption.IGNORE_CASE)
-        val slides = mutableListOf<Pair<Int, ByteArray>>()
+        val slides = mutableListOf<Pair<Int, String>>()
+        var remainingBudget = MAX_TOTAL_UNCOMPRESSED_BYTES
+        var entryCount = 0
 
-        runCatching {
+        try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-                while (true) {
+                while (entryCount < MAX_ZIP_ENTRIES && remainingBudget > 0) {
                     val entry = zip.nextEntry ?: break
+                    entryCount++
                     val match = slideRegex.matchEntire(entry.name)
                     if (!entry.isDirectory && match != null) {
                         val slideNum = match.groupValues[1].toIntOrNull() ?: Int.MAX_VALUE
-                        val xmlBytes = readBoundedBytes(zip)
+                        val xmlBytes = readBoundedBytes(zip, maxBytes = remainingBudget)
                         if (xmlBytes != null && xmlBytes.isNotEmpty()) {
-                            slides += slideNum to xmlBytes
+                            remainingBudget -= xmlBytes.size
+                            val text = extractXmlRunsByParagraph(
+                                xmlBytes,
+                                textTagName = "t",
+                                paragraphTagName = "p"
+                            )
+                            if (text.isNotBlank()) {
+                                slides += slideNum to "Slide $slideNum:\n$text"
+                            }
                         }
                     }
                     zip.closeEntry()
                 }
             }
+        } catch (_: Exception) {
+            // Return whatever slides were parsed safely before malformed entry.
         }
 
         if (slides.isEmpty()) return ""
 
         return slides
             .sortedBy { it.first }
-            .mapNotNull { (slideNum, xmlBytes) ->
-                val text = extractXmlRunsByParagraph(xmlBytes, textTagName = "t", paragraphTagName = "p")
-                if (text.isBlank()) null else "Slide $slideNum:\n$text"
-            }
-            .joinToString("\n\n")
+            .joinToString("\n\n") { it.second }
             .take(MAX_EXTRACTED_CHARS)
     }
 
     internal fun extractDocxText(bytes: ByteArray): String {
         var documentXml: ByteArray? = null
+        var entryCount = 0
 
-        runCatching {
+        try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-                while (true) {
+                while (entryCount < MAX_ZIP_ENTRIES) {
                     val entry = zip.nextEntry ?: break
+                    entryCount++
                     if (!entry.isDirectory && entry.name.equals("word/document.xml", ignoreCase = true)) {
-                        documentXml = readBoundedBytes(zip)
+                        documentXml = readBoundedBytes(zip, maxBytes = MAX_TOTAL_UNCOMPRESSED_BYTES)
                         zip.closeEntry()
                         break
                     }
                     zip.closeEntry()
                 }
             }
+        } catch (_: Exception) {
+            return ""
         }
 
         val xml = documentXml ?: return ""
@@ -124,14 +139,19 @@ object DocumentTextExtractor {
 
         val pageTexts = mutableListOf<String>()
         val streamRegex = Regex("stream\\r?\\n([\\s\\S]*?)\\r?\\nendstream")
+        var remainingInflatedBudget = MAX_TOTAL_UNCOMPRESSED_BYTES
         for (match in streamRegex.findAll(rawLatin)) {
-            if (pageTexts.size >= MAX_PDF_PAGES) break
+            if (pageTexts.size >= MAX_PDF_PAGES || remainingInflatedBudget <= 0) break
             val headerSliceStart = (match.range.first - 220).coerceAtLeast(0)
             val headerContext = rawLatin.substring(headerSliceStart, match.range.first)
             val streamBytes = match.groupValues[1].toByteArray(Charsets.ISO_8859_1)
 
             val decodedContent = if (headerContext.contains("/FlateDecode", ignoreCase = true)) {
-                inflateBytesSafely(streamBytes) ?: streamBytes
+                val inflated = inflateBytesSafely(streamBytes, maxBytes = remainingInflatedBudget)
+                if (inflated != null) {
+                    remainingInflatedBudget -= inflated.size
+                }
+                inflated ?: streamBytes
             } else {
                 streamBytes
             }
@@ -323,7 +343,7 @@ object DocumentTextExtractor {
                     'n' -> { sb.append('\n'); i += 2 }
                     'r' -> { sb.append('\r'); i += 2 }
                     't' -> { sb.append('\t'); i += 2 }
-                    'b' -> { sb.append('\b'); i += 2 }
+                    'b' -> { sb.append(' '); i += 2 }
                     '(', ')', '\\' -> { sb.append(next); i += 2 }
                     else -> { sb.append(next); i += 2 }
                 }
@@ -346,27 +366,39 @@ object DocumentTextExtractor {
             .joinToString("\n")
     }
 
-    private fun inflateBytesSafely(compressed: ByteArray): ByteArray? {
-        return runCatching {
+    private fun inflateBytesSafely(
+        compressed: ByteArray,
+        maxBytes: Int = MAX_READ_BYTES
+    ): ByteArray? {
+        return try {
             InflaterInputStream(ByteArrayInputStream(compressed)).use { inflater ->
-                readBoundedBytes(inflater)
+                readBoundedBytes(inflater, maxBytes)
             }
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    private fun readBoundedBytes(stream: InputStream): ByteArray? {
-        return runCatching {
+    private fun readBoundedBytes(
+        stream: InputStream,
+        maxBytes: Int = MAX_READ_BYTES
+    ): ByteArray? {
+        val cap = maxBytes.coerceAtMost(MAX_READ_BYTES).coerceAtLeast(0)
+        if (cap == 0) return ByteArray(0)
+        return try {
             val buffer = ByteArray(8192)
             val out = ByteArrayOutputStream()
             var total = 0
-            while (total < MAX_READ_BYTES) {
+            while (total < cap) {
                 val read = stream.read(buffer)
                 if (read <= 0) break
-                val toWrite = minOf(read, MAX_READ_BYTES - total)
+                val toWrite = minOf(read, cap - total)
                 out.write(buffer, 0, toWrite)
                 total += toWrite
             }
             out.toByteArray()
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        }
     }
 }

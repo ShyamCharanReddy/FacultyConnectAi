@@ -29,4 +29,6 @@ interface AuthRepository {
     suspend fun sendPasswordReset(email: String): Result<Unit>
 
     suspend fun logout()
+
+    suspend fun deleteAccount(): Result<Unit>
 }

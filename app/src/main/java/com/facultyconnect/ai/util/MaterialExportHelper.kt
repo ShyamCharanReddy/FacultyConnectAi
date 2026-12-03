@@ -16,6 +16,7 @@ import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.facultyconnect.ai.domain.model.StruggleReport
 import com.facultyconnect.ai.domain.model.StudyMaterial
 import java.io.File
@@ -65,27 +66,29 @@ object MaterialExportHelper {
 
         var displayName = fileNameHint?.takeIf { it.isNotBlank() } ?: "Uploaded_Material.txt"
         var byteSize = -1L
-        resolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIdx >= 0) {
-                    displayName = cursor.getString(nameIdx) ?: displayName
-                }
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    byteSize = cursor.getLong(sizeIdx)
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        displayName = cursor.getString(nameIdx) ?: displayName
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        byteSize = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
 
         val mimeType = mimeTypeHint?.takeIf { it.isNotBlank() }
-            ?: resolver.getType(uri)
+            ?: runCatching { resolver.getType(uri) }.getOrNull()
             ?: inferMimeType(displayName)
         val extension = inferExtension(displayName, mimeType)
         val extractedText = runCatching {
@@ -129,7 +132,11 @@ object MaterialExportHelper {
         return copiedFile ?: sourceUri.toString()
     }
 
-    fun saveMaterialToDownloads(context: Context, material: StudyMaterial): Result<DownloadResult> = runCatching {
+    fun saveMaterialToDownloads(
+        context: Context,
+        material: StudyMaterial,
+        preDownloadedBytes: ByteArray? = null
+    ): Result<DownloadResult> = runCatching {
         val resolver = context.contentResolver
         val relativeFolder =
             "${Environment.DIRECTORY_DOWNLOADS}/FacultyConnectAI/${material.subjectCode}/${material.folderCategory.folderDirName}"
@@ -149,26 +156,32 @@ object MaterialExportHelper {
 
         try {
             resolver.openOutputStream(destinationUri)?.use { out ->
-                val sourceUri = material.localUri?.let { Uri.parse(it) }
-                val copiedFromSource = if (sourceUri != null) {
-                    runCatching {
-                        resolver.openInputStream(sourceUri)?.use { input ->
-                            input.copyTo(out)
-                            true
-                        } ?: false
-                    }.getOrDefault(false)
+                if (preDownloadedBytes != null && preDownloadedBytes.isNotEmpty()) {
+                    out.write(preDownloadedBytes)
                 } else {
-                    false
-                }
+                    val sourceUri = material.localUri
+                        ?.takeIf { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) }
+                        ?.let { raw -> runCatching { raw.toUri() }.getOrNull() }
+                    val copiedFromSource = if (sourceUri != null) {
+                        runCatching {
+                            resolver.openInputStream(sourceUri)?.use { input ->
+                                input.copyTo(out)
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
 
-                if (!copiedFromSource) {
-                    val generatedBytes = DocumentBinaryGenerator.generateBytesForMaterial(
-                        fileExtension = material.fileExtension,
-                        title = material.title,
-                        subtitle = "${material.subjectCode} (${material.subjectName}) • ${material.folderCategory.displayName}",
-                        bodyText = material.contentBody
-                    )
-                    out.write(generatedBytes)
+                    if (!copiedFromSource) {
+                        val generatedBytes = DocumentBinaryGenerator.generateBytesForMaterial(
+                            fileExtension = material.fileExtension,
+                            title = material.title,
+                            subtitle = "${material.subjectCode} (${material.subjectName}) • ${material.folderCategory.displayName}",
+                            bodyText = material.contentBody
+                        )
+                        out.write(generatedBytes)
+                    }
                 }
             } ?: error("Unable to open output stream for download")
 
@@ -254,7 +267,7 @@ object MaterialExportHelper {
         }
     }
 
-    fun shareStruggleReport(context: Context, report: StruggleReport) {
+    fun shareStruggleReport(context: Context, report: StruggleReport): Boolean {
         val formatted = formatStruggleReportMarkdown(report)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -264,7 +277,10 @@ object MaterialExportHelper {
         val chooser = Intent.createChooser(shareIntent, "Export / Share Struggle Report").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        return runCatching {
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
     }
 
     fun formatStruggleReportMarkdown(report: StruggleReport): String {

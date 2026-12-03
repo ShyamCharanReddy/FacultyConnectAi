@@ -3,10 +3,15 @@ package com.facultyconnect.ai.ui.navigation
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -16,24 +21,36 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -47,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavType
 import com.facultyconnect.ai.util.CitationParser
+import com.facultyconnect.ai.util.PrivacyHelper
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -129,19 +148,12 @@ class AppSessionViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            var syncedForSession = false
             authRepository.currentUserFlow.collect { user ->
                 if (user != null) {
                     if (supabaseSyncRepository.isConfigured) {
                         CloudSyncWorker.enqueuePeriodicSync(appContext)
-                        if (!syncedForSession) {
-                            syncedForSession = true
-                            lastAutoSyncMs = System.currentTimeMillis()
-                            supabaseSyncRepository.syncNow()
-                        }
                     }
                 } else {
-                    syncedForSession = false
                     lastAutoSyncMs = 0L
                     CloudSyncWorker.cancelPeriodicSync(appContext)
                 }
@@ -171,6 +183,16 @@ class AppSessionViewModel @Inject constructor(
         viewModelScope.launch {
             CloudSyncWorker.cancelPeriodicSync(appContext)
             authRepository.logout()
+        }
+    }
+
+    fun deleteAccount(onComplete: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val res = authRepository.deleteAccount()
+            if (res.isSuccess) {
+                CloudSyncWorker.cancelPeriodicSync(appContext)
+            }
+            onComplete(res)
         }
     }
 
@@ -215,6 +237,7 @@ fun AppNavigation(
                 syncStatus = syncStatus,
                 onSyncClick = sessionViewModel::triggerCloudSync,
                 onLogout = sessionViewModel::logout,
+                onDeleteAccount = sessionViewModel::deleteAccount,
                 modifier = modifier
             )
         }
@@ -229,6 +252,7 @@ private fun AuthenticatedNavShell(
     syncStatus: SyncStatus,
     onSyncClick: () -> Unit,
     onLogout: () -> Unit,
+    onDeleteAccount: ((Result<Unit>) -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val navController = rememberNavController()
@@ -330,9 +354,14 @@ private fun AuthenticatedNavShell(
     val showBottomBar = activeUser != null &&
         bottomTabs.any { currentRoute?.startsWith(it.route) == true }
     val showChatbotFab = activeUser != null && currentRoute != Screen.Auth.route
+    val context = LocalContext.current
     var showChatbotSheet by remember { mutableStateOf(false) }
     var pendingChatbotSubject by remember { mutableStateOf<String?>(null) }
     var pendingChatbotPrompt by remember { mutableStateOf<String?>(null) }
+    var showAccountMenu by remember { mutableStateOf(false) }
+    var showAccountPrivacyDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
 
     fun openCitedMaterial(citationLabel: String, fallbackSubjectCode: String? = null) {
         val parsed = CitationParser.parse(citationLabel, fallbackSubjectCode)
@@ -340,6 +369,11 @@ private fun AuthenticatedNavShell(
         if (activeUser?.role == UserRole.FACULTY) {
             navController.navigate(Screen.FacultyMaterials.route) {
                 launchSingleTop = true
+            }
+            scope.launch {
+                val targetTitle = parsed?.materialTitle ?: citationLabel
+                val subjectPrefix = parsed?.subjectCode?.let { "$it • " }.orEmpty()
+                snackbarHostState.showSnackbar("Cited material: $subjectPrefix$targetTitle")
             }
         } else {
             navController.navigate(
@@ -406,12 +440,53 @@ private fun AuthenticatedNavShell(
                                 }
                             }
                         )
-                        UserSessionBadge(user = activeUser)
-                        IconButton(onClick = onLogout) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Logout"
+                        Box {
+                            UserSessionBadge(
+                                user = activeUser,
+                                onClick = { showAccountMenu = true }
                             )
+                            DropdownMenu(
+                                expanded = showAccountMenu,
+                                onDismissRequest = { showAccountMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Account & Privacy") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.ManageAccounts, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAccountMenu = false
+                                        showAccountPrivacyDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Privacy Policy") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.PrivacyTip, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAccountMenu = false
+                                        if (!PrivacyHelper.openPrivacyPolicy(context)) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Privacy Policy: ${PrivacyHelper.PRIVACY_POLICY_URL}"
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Sign Out") },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAccountMenu = false
+                                        onLogout()
+                                    }
+                                )
+                            }
                         }
                     }
                 )
@@ -468,7 +543,9 @@ private fun AuthenticatedNavShell(
         NavHost(
             navController = navController,
             startDestination = startDestination,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             composable(route = Screen.Auth.route) {
                 AuthScreen()
@@ -590,6 +667,127 @@ private fun AuthenticatedNavShell(
             }
         )
     }
+
+    if (showAccountPrivacyDialog && activeUser != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showAccountPrivacyDialog = false },
+            title = { Text("Account & Privacy") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${activeUser.fullName} • ${activeUser.role.label}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = activeUser.email,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (!PrivacyHelper.openPrivacyPolicy(context)) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Privacy Policy: ${PrivacyHelper.PRIVACY_POLICY_URL}"
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PrivacyTip,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("View Privacy Policy")
+                    }
+                    Button(
+                        onClick = { showDeleteConfirmDialog = true },
+                        enabled = !isDeletingAccount,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete My Account")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAccountPrivacyDialog = false },
+                    enabled = !isDeletingAccount
+                ) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showDeleteConfirmDialog = false },
+            title = { Text("Permanently Delete Account?") },
+            text = {
+                Text(
+                    "This permanently deletes your cloud authentication account, synced user profile, authored Q&A items, and all local cached workspace data on this device. This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isDeletingAccount = true
+                        onDeleteAccount { result ->
+                            isDeletingAccount = false
+                            result.onSuccess {
+                                showDeleteConfirmDialog = false
+                                showAccountPrivacyDialog = false
+                            }.onFailure { err ->
+                                showDeleteConfirmDialog = false
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        err.message ?: "Account deletion failed."
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isDeletingAccount,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Delete Forever")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirmDialog = false },
+                    enabled = !isDeletingAccount
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 private data class BottomNavTab(
@@ -646,7 +844,7 @@ private fun CloudSyncStatusPill(
                     SyncState.CLOUD_SYNCED -> "Cloud Synced"
                     SyncState.LOCAL_OFFLINE -> "Local Offline Mode"
                     SyncState.SYNCING -> "Syncing..."
-                    SyncState.SYNC_ERROR -> "Local Offline Mode"
+                    SyncState.SYNC_ERROR -> "Sync Error"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Medium,
@@ -661,7 +859,8 @@ private fun CloudSyncStatusPill(
 @Composable
 private fun UserSessionBadge(
     user: User,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {}
 ) {
     val icon = if (user.role == UserRole.STUDENT) {
         Icons.Default.School
@@ -680,7 +879,9 @@ private fun UserSessionBadge(
     }
 
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .widthIn(max = 140.dp)
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(50),
         color = containerColor
     ) {

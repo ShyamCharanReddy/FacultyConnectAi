@@ -7,6 +7,7 @@ import com.facultyconnect.ai.domain.model.User
 import com.facultyconnect.ai.domain.model.UserRole
 import com.facultyconnect.ai.domain.repository.AuthRepository
 import com.facultyconnect.ai.domain.repository.FolderCommentRepository
+import com.facultyconnect.ai.util.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -67,29 +68,42 @@ class FolderCommentsViewModel @Inject constructor(
         }
     }
 
-    fun postComment(messageText: String, imageUri: String?) {
+    fun postComment(
+        messageText: String,
+        imageUri: String?,
+        onSuccess: () -> Unit = {}
+    ) {
         if (isPosting.value) return
         val (subject, folder) = scopeKey.value
         viewModelScope.launch {
             isPosting.value = true
-            val user = authRepository.currentUserFlow.firstOrNull()
-            folderCommentRepository.addComment(
-                subjectCode = subject,
-                folderCategory = folder,
-                authorName = user?.fullName ?: "Member",
-                authorRole = user?.role ?: UserRole.STUDENT,
-                messageText = messageText,
-                imageUri = imageUri
-            ).onFailure { error ->
-                _errors.emit(error.message ?: "Could not post comment.")
+            try {
+                val user = authRepository.currentUserFlow.firstOrNull()
+                folderCommentRepository.addComment(
+                    subjectCode = subject,
+                    folderCategory = folder,
+                    authorName = user?.fullName ?: "Member",
+                    authorRole = user?.role ?: UserRole.STUDENT,
+                    messageText = messageText,
+                    imageUri = imageUri
+                ).onSuccess {
+                    onSuccess()
+                }.onFailure { error ->
+                    _errors.emit(error.message ?: "Could not post comment.")
+                }
+            } finally {
+                isPosting.value = false
             }
-            isPosting.value = false
         }
     }
 
     fun deleteComment(commentId: String) {
         viewModelScope.launch {
-            folderCommentRepository.deleteComment(commentId)
+            runSuspendCatching {
+                folderCommentRepository.deleteComment(commentId)
+            }.onFailure { error ->
+                _errors.emit(error.message ?: "Could not delete comment.")
+            }
         }
     }
 }

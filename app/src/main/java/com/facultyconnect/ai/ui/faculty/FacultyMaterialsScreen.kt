@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -199,7 +200,7 @@ fun FacultyMaterialsScreen(
                             item {
                                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                                     Text(
-                                        text = "No materials in this folder yet. Tap \"Upload / Add Material\" to share PPT/PDF files and auto-index them for AI RAG.",
+                                        text = "No materials in this folder yet. Tap \"Upload / Add Material\" to share PPT/PDF files and auto-index them for AI tutoring.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(20.dp)
@@ -242,7 +243,7 @@ fun FacultyMaterialsScreen(
                     onDismissRequest = { deletingSubject = null },
                     title = { Text("Delete Subject ${subject.code}?") },
                     text = {
-                        Text("This will delete \"${subject.name}\" along with its study materials, folder comments, and RAG chunks.")
+                        Text("This will delete \"${subject.name}\" along with its study materials, folder comments, and indexed notes.")
                     },
                     confirmButton = {
                         Button(
@@ -271,7 +272,7 @@ fun FacultyMaterialsScreen(
                     onDismissRequest = { deletingMaterial = null },
                     title = { Text("Delete Study Material?") },
                     text = {
-                        Text("Remove \"${material.fileName}\" from ${material.folderCategory.displayName} and delete its indexed RAG chunks?")
+                        Text("Remove \"${material.fileName}\" from ${material.folderCategory.displayName} and delete its indexed study notes?")
                     },
                     confirmButton = {
                         Button(
@@ -394,7 +395,7 @@ private fun FacultyMaterialCard(
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = DraftBadgeContainer
+                        color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -404,13 +405,13 @@ private fun FacultyMaterialCard(
                             Icon(
                                 imageVector = Icons.Default.AutoAwesome,
                                 contentDescription = null,
-                                tint = DraftBadgePurple,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "RAG",
+                                text = "AI Indexed",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = DraftBadgePurple
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
@@ -464,9 +465,9 @@ private fun AddSubjectDialog(
     onDismiss: () -> Unit,
     onAdd: (code: String, name: String, description: String) -> Unit
 ) {
-    var code by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -540,16 +541,16 @@ private fun MaterialEditorSheet(
     val scope = rememberCoroutineScope()
     val isEdit = existingMaterial != null
 
-    var subjectCode by remember { mutableStateOf(initialSubjectCode) }
-    var subjectName by remember { mutableStateOf(initialSubjectName) }
-    var folder by remember { mutableStateOf(initialFolder) }
-    var title by remember { mutableStateOf(existingMaterial?.title.orEmpty()) }
-    var fileName by remember { mutableStateOf(existingMaterial?.fileName.orEmpty()) }
-    var fileExtension by remember { mutableStateOf(existingMaterial?.fileExtension ?: "PDF") }
-    var mimeType by remember { mutableStateOf(existingMaterial?.mimeType ?: "application/pdf") }
-    var contentBody by remember { mutableStateOf(existingMaterial?.contentBody.orEmpty()) }
-    var pickedUri by remember { mutableStateOf(existingMaterial?.localUri) }
-    var fileSizeLabel by remember { mutableStateOf(existingMaterial?.fileSizeLabel.orEmpty()) }
+    var subjectCode by rememberSaveable { mutableStateOf(initialSubjectCode) }
+    var subjectName by rememberSaveable { mutableStateOf(initialSubjectName) }
+    var folder by rememberSaveable { mutableStateOf(initialFolder) }
+    var title by rememberSaveable { mutableStateOf(existingMaterial?.title.orEmpty()) }
+    var fileName by rememberSaveable { mutableStateOf(existingMaterial?.fileName.orEmpty()) }
+    var fileExtension by rememberSaveable { mutableStateOf(existingMaterial?.fileExtension ?: "PDF") }
+    var mimeType by rememberSaveable { mutableStateOf(existingMaterial?.mimeType ?: "application/pdf") }
+    var contentBody by rememberSaveable { mutableStateOf(existingMaterial?.contentBody.orEmpty()) }
+    var pickedUri by rememberSaveable { mutableStateOf(existingMaterial?.localUri) }
+    var fileSizeLabel by rememberSaveable { mutableStateOf(existingMaterial?.fileSizeLabel.orEmpty()) }
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -578,7 +579,6 @@ private fun MaterialEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)

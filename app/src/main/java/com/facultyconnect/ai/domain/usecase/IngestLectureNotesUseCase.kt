@@ -2,6 +2,7 @@ package com.facultyconnect.ai.domain.usecase
 
 import com.facultyconnect.ai.domain.model.LectureChunk
 import com.facultyconnect.ai.domain.repository.LectureRepository
+import com.facultyconnect.ai.util.runSuspendCatching
 import javax.inject.Inject
 
 /**
@@ -15,7 +16,7 @@ class IngestLectureNotesUseCase @Inject constructor(
         courseCode: String,
         lectureTitle: String,
         rawNotes: String
-    ): Result<List<LectureChunk>> = runCatching {
+    ): Result<List<LectureChunk>> = runSuspendCatching {
         require(courseCode.isNotBlank()) { "Course code cannot be empty" }
         require(lectureTitle.isNotBlank()) { "Lecture title cannot be empty" }
         require(rawNotes.isNotBlank()) { "Lecture notes cannot be empty" }

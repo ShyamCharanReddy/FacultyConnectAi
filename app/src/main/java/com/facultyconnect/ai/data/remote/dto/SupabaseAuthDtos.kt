@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 data class SupabaseUserMetadataDto(
     @SerialName("full_name") val fullName: String? = null,
     val role: String? = null,
-    @SerialName("department_or_course") val departmentOrCourse: String? = null
+    @SerialName("department_or_course") val departmentOrCourse: String? = null,
+    @SerialName("faculty_invite_code") val facultyInviteCode: String? = null
 )
 
 @Serializable
@@ -15,6 +16,16 @@ data class SupabaseSignUpRequest(
     val email: String,
     val password: String,
     val data: SupabaseUserMetadataDto
+)
+
+@Serializable
+data class SupabaseAuthRegisterRequest(
+    val email: String,
+    val password: String,
+    val fullName: String,
+    val role: String,
+    val departmentOrCourse: String = "GENERAL",
+    val facultyInviteCode: String? = null
 )
 
 @Serializable
@@ -42,7 +53,8 @@ data class SupabaseVerifyInviteRequest(
 data class SupabaseAuthUserDto(
     val id: String,
     val email: String? = null,
-    @SerialName("user_metadata") val userMetadata: SupabaseUserMetadataDto? = null
+    @SerialName("user_metadata") val userMetadata: SupabaseUserMetadataDto? = null,
+    @SerialName("app_metadata") val appMetadata: SupabaseUserMetadataDto? = null
 )
 
 @Serializable
@@ -55,6 +67,7 @@ data class SupabaseAuthResponseDto(
     val email: String? = null,
     @SerialName("user_metadata") val userMetadata: SupabaseUserMetadataDto? = null,
     @SerialName("error_description") val errorDescription: String? = null,
+    val error: String? = null,
     val msg: String? = null,
     val message: String? = null
 ) {

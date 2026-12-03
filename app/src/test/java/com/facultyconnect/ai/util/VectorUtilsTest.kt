@@ -53,4 +53,12 @@ class VectorUtilsTest {
         assertTrue(VectorUtils.cosineSimilarity(v1, v3) < 0.5f)
         assertTrue(VectorUtils.generateDeterministicEmbedding("   ").all { it == 0.0f })
     }
+
+    @Test
+    fun `cosineSimilarity rejects NaN or Infinite inputs and clamps result to finite range`() {
+        assertEquals(0.0f, VectorUtils.cosineSimilarity(listOf(Float.NaN, 1f), listOf(1f, 1f)), 1e-5f)
+        assertEquals(0.0f, VectorUtils.cosineSimilarity(floatArrayOf(Float.POSITIVE_INFINITY, 1f), floatArrayOf(1f, 1f)), 1e-5f)
+        val sim = VectorUtils.cosineSimilarity(listOf(1e20f, 1e20f), listOf(1e20f, 1e20f))
+        assertTrue(sim.isFinite() && sim in -1.0f..1.0f)
+    }
 }

@@ -2,11 +2,13 @@ package com.facultyconnect.ai.data.repository
 
 import com.facultyconnect.ai.data.local.dao.UserDao
 import com.facultyconnect.ai.data.local.entity.UserEntity
+import com.facultyconnect.ai.data.remote.SupabaseAccountApi
 import com.facultyconnect.ai.data.remote.SupabaseAuthApi
 import com.facultyconnect.ai.data.remote.SupabaseRestApi
 import com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementCommentDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseAnnouncementDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseAnswerDto
+import com.facultyconnect.ai.data.remote.dto.SupabaseAuthRegisterRequest
 import com.facultyconnect.ai.data.remote.dto.SupabaseAuthResponseDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseAuthUserDto
 import com.facultyconnect.ai.data.remote.dto.SupabaseFolderCommentDto
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import okhttp3.RequestBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -169,6 +172,7 @@ class AuthRepositoryImplTest {
         val userDao = FakeUserDao()
         val sessionPrefs = FakeSessionPreferences()
         val fakeAuthApi = FakeSupabaseAuthApi()
+        val fakeAccountApi = FakeSupabaseAccountApi(acceptedInviteCodes = setOf("FACULTY-2026"))
         val fakeRestApi = StubSupabaseRestApi()
         val repo = AuthRepositoryImpl(
             userDao = userDao,
@@ -179,7 +183,8 @@ class AuthRepositoryImplTest {
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
             supabaseAnonKey = "sb_publishable_demo",
-            configuredInviteCode = "FACULTY-2026"
+            configuredInviteCode = "FACULTY-2026",
+            supabaseAccountApi = fakeAccountApi
         )
 
         val registered = repo.register(
@@ -215,6 +220,7 @@ class AuthRepositoryImplTest {
         val fakeAuthApi = FakeSupabaseAuthApi().apply {
             requireEmailConfirmationOnSignUp = true
         }
+        val fakeAccountApi = FakeSupabaseAccountApi(returnAccessToken = false)
         val repo = AuthRepositoryImpl(
             userDao = userDao,
             sessionPreferences = sessionPrefs,
@@ -224,7 +230,8 @@ class AuthRepositoryImplTest {
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
             supabaseAnonKey = "sb_publishable_demo",
-            configuredInviteCode = "FACULTY-2026"
+            configuredInviteCode = "FACULTY-2026",
+            supabaseAccountApi = fakeAccountApi
         )
 
         val result = repo.register(
@@ -262,7 +269,8 @@ class AuthRepositoryImplTest {
     }
 
     @Test
-    fun `register rejects FACULTY without valid invite code or faculty email domain while permitting STUDENT`() = runTest {
+    fun `register rejects FACULTY without valid invite code via auth-register and never falls back offline when Supabase enabled`() = runTest {
+        val fakeAccountApi = FakeSupabaseAccountApi(acceptedInviteCodes = setOf("DEPT-2026"))
         val fakeRestApi = StubSupabaseRestApi(acceptedInviteCodes = setOf("DEPT-2026"))
         val repo = AuthRepositoryImpl(
             userDao = FakeUserDao(),
@@ -273,10 +281,11 @@ class AuthRepositoryImplTest {
             supabaseSyncRepository = NoOpSupabaseSyncRepository,
             supabaseUrl = "https://demo.supabase.co",
             supabaseAnonKey = "sb_publishable_demo",
-            configuredInviteCode = ""
+            configuredInviteCode = "FACULTY-2026",
+            supabaseAccountApi = fakeAccountApi
         )
 
-        val blocked = repo.register(
+        val blockedBadCode = repo.register(
             fullName = "Unauthorized User",
             email = "intruder@gmail.com",
             password = "StrongPass@1",
@@ -284,8 +293,28 @@ class AuthRepositoryImplTest {
             departmentOrCourse = "CS101",
             facultyInviteCode = "WRONG-CODE"
         )
-        assertTrue(blocked.isFailure)
-        assertTrue(blocked.exceptionOrNull()?.message?.contains("Invite Code") == true)
+        assertTrue(blockedBadCode.isFailure)
+        assertTrue(blockedBadCode.exceptionOrNull()?.message?.contains("Invite Code") == true)
+
+        val blockedDomainOnly = repo.register(
+            fullName = "Domain Spoofer",
+            email = "alan@faculty.university.edu",
+            password = "StrongPass@1",
+            role = UserRole.FACULTY,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = ""
+        )
+        assertTrue(blockedDomainOnly.isFailure)
+
+        val blockedClientFallback = repo.register(
+            fullName = "Fallback Attacker",
+            email = "prof@external.org",
+            password = "StrongPass@1",
+            role = UserRole.FACULTY,
+            departmentOrCourse = "CS101",
+            facultyInviteCode = "FACULTY-2026"
+        )
+        assertTrue(blockedClientFallback.isFailure)
 
         val studentAllowed = repo.register(
             fullName = "Genuine Student",
@@ -297,7 +326,7 @@ class AuthRepositoryImplTest {
         )
         assertTrue(studentAllowed.isSuccess)
 
-        val facultyViaRpc = repo.register(
+        val facultyViaEdge = repo.register(
             fullName = "Verified Professor",
             email = "prof@external.org",
             password = "StrongPass@1",
@@ -305,17 +334,78 @@ class AuthRepositoryImplTest {
             departmentOrCourse = "CS101",
             facultyInviteCode = "DEPT-2026"
         )
-        assertTrue(facultyViaRpc.isSuccess)
+        assertTrue(facultyViaEdge.isSuccess)
 
-        val facultyViaDomain = repo.register(
-            fullName = "Dept Faculty",
-            email = "alan@faculty.university.edu",
+        // When network is offline during registration with Supabase enabled, reject instead of creating un-synced local account
+        fakeAccountApi.throwNetworkError = true
+        val offlineBlocked = repo.register(
+            fullName = "Offline Student",
+            email = "offline@university.edu",
             password = "StrongPass@1",
-            role = UserRole.FACULTY,
-            departmentOrCourse = "CS101",
-            facultyInviteCode = ""
+            role = UserRole.STUDENT,
+            departmentOrCourse = "CS101"
         )
-        assertTrue(facultyViaDomain.isSuccess)
+        assertTrue(offlineBlocked.isFailure)
+        assertTrue(offlineBlocked.exceptionOrNull()?.message?.contains("Internet connection") == true)
+    }
+
+    @Test
+    fun `deleteAccount invokes Supabase delete-account Edge Function and clears local session`() = runTest {
+        val sessionPrefs = FakeSessionPreferences().apply {
+            saveSession("u-del-1", UserRole.STUDENT)
+            saveAuthTokens("jwt-del-1", "ref-del-1")
+        }
+        var calledBearer: String? = null
+        val fakeAccountApi = object : SupabaseAccountApi {
+            override suspend fun register(apiKey: String, request: SupabaseAuthRegisterRequest) =
+                Response.success(SupabaseAuthResponseDto())
+
+            override suspend fun deleteAccount(apiKey: String, bearer: String): Response<Unit> {
+                calledBearer = bearer
+                return Response.success(Unit)
+            }
+        }
+        val repo = AuthRepositoryImpl(
+            userDao = FakeUserDao(),
+            sessionPreferences = sessionPrefs,
+            seedSynchronizer = noOpSync,
+            supabaseAuthApi = FakeSupabaseAuthApi(),
+            supabaseRestApi = StubSupabaseRestApi(),
+            supabaseSyncRepository = NoOpSupabaseSyncRepository,
+            supabaseUrl = "https://demo.supabase.co",
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = "",
+            supabaseAccountApi = fakeAccountApi
+        )
+
+        val res = repo.deleteAccount()
+        assertTrue(res.isSuccess)
+        assertEquals("Bearer jwt-del-1", calledBearer)
+        assertNull(repo.currentUserIdFlow.first())
+        assertNull(sessionPrefs.getAccessToken())
+    }
+
+    @Test
+    fun `deleteAccount clears local-only user session without requiring cloud JWT`() = runTest {
+        val sessionPrefs = FakeSessionPreferences().apply {
+            saveSession("user-local-demo-1", UserRole.STUDENT)
+        }
+        val repo = AuthRepositoryImpl(
+            userDao = FakeUserDao(),
+            sessionPreferences = sessionPrefs,
+            seedSynchronizer = noOpSync,
+            supabaseAuthApi = FakeSupabaseAuthApi(),
+            supabaseRestApi = StubSupabaseRestApi(),
+            supabaseSyncRepository = NoOpSupabaseSyncRepository,
+            supabaseUrl = "https://demo.supabase.co",
+            supabaseAnonKey = "sb_publishable_demo",
+            configuredInviteCode = "",
+            supabaseAccountApi = FakeSupabaseAccountApi()
+        )
+
+        val res = repo.deleteAccount()
+        assertTrue(res.isSuccess)
+        assertNull(repo.currentUserIdFlow.first())
     }
 
     private class FakeUserDao : UserDao {
@@ -387,6 +477,54 @@ class AuthRepositoryImplTest {
         }
     }
 
+    private class FakeSupabaseAccountApi(
+        private val acceptedInviteCodes: Set<String> = setOf("FACULTY-2026"),
+        private val returnAccessToken: Boolean = true
+    ) : SupabaseAccountApi {
+        var throwNetworkError = false
+
+        override suspend fun register(
+            apiKey: String,
+            request: SupabaseAuthRegisterRequest
+        ): Response<SupabaseAuthResponseDto> {
+            if (throwNetworkError) throw IOException("Offline")
+            val requestedRole = request.role.trim().uppercase()
+            if (requestedRole == "FACULTY" && request.facultyInviteCode?.trim() !in acceptedInviteCodes) {
+                return Response.error(
+                    403,
+                    """{"error":"Valid institutional Faculty Invite Code required for Faculty registration."}"""
+                        .toResponseBody(null)
+                )
+            }
+            val verifiedRole = if (requestedRole == "FACULTY") "FACULTY" else "STUDENT"
+            val userDto = SupabaseAuthUserDto(
+                id = "supa-uid-1",
+                email = request.email,
+                userMetadata = SupabaseUserMetadataDto(
+                    fullName = request.fullName,
+                    role = verifiedRole,
+                    departmentOrCourse = request.departmentOrCourse
+                ),
+                appMetadata = SupabaseUserMetadataDto(role = verifiedRole)
+            )
+            return if (returnAccessToken) {
+                Response.success(
+                    SupabaseAuthResponseDto(
+                        accessToken = "jwt-access-1",
+                        refreshToken = "jwt-refresh-1",
+                        expiresIn = 3600L,
+                        user = userDto
+                    )
+                )
+            } else {
+                Response.success(SupabaseAuthResponseDto(user = userDto))
+            }
+        }
+
+        override suspend fun deleteAccount(apiKey: String, bearer: String): Response<Unit> =
+            Response.success(Unit)
+    }
+
     private class FakeSupabaseAuthApi : SupabaseAuthApi {
         var throwNetworkError = false
         var requireEmailConfirmationOnSignUp = false
@@ -416,6 +554,9 @@ class AuthRepositoryImplTest {
 
         override suspend fun signInWithPassword(apiKey: String, request: SupabaseSignInRequest): Response<SupabaseAuthResponseDto> {
             if (throwNetworkError) throw IOException("Offline")
+            if (requireEmailConfirmationOnSignUp) {
+                return Response.error(400, """{"error":"Email not confirmed"}""".toResponseBody(null))
+            }
             return Response.success(
                 SupabaseAuthResponseDto(
                     accessToken = "jwt-access-login",
@@ -463,16 +604,23 @@ class AuthRepositoryImplTest {
         override suspend fun upsertStudyMaterials(apiKey: String, auth: String, items: List<SupabaseStudyMaterialDto>) = Response.success(Unit)
         override suspend fun deleteStudyMaterial(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
         override suspend fun uploadStudyMaterialFile(apiKey: String, auth: String, objectPath: String, body: RequestBody) = Response.success(Unit)
+        override suspend fun downloadStudyMaterialFile(apiKey: String, auth: String, objectPath: String) =
+            Response.error<okhttp3.ResponseBody>(404, "".toResponseBody(null))
+        override suspend fun deleteStudyMaterialFile(apiKey: String, auth: String, objectPath: String) = Response.success(Unit)
         override suspend fun fetchQuestions(apiKey: String, auth: String, select: String) = emptyList<SupabaseQuestionDto>()
         override suspend fun upsertQuestions(apiKey: String, auth: String, items: List<SupabaseQuestionDto>) = Response.success(Unit)
+        override suspend fun deleteQuestion(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
         override suspend fun fetchAnswers(apiKey: String, auth: String, select: String) = emptyList<SupabaseAnswerDto>()
         override suspend fun upsertAnswers(apiKey: String, auth: String, items: List<SupabaseAnswerDto>) = Response.success(Unit)
         override suspend fun fetchFolderComments(apiKey: String, auth: String, select: String) = emptyList<SupabaseFolderCommentDto>()
         override suspend fun upsertFolderComments(apiKey: String, auth: String, items: List<SupabaseFolderCommentDto>) = Response.success(Unit)
+        override suspend fun deleteFolderComment(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
         override suspend fun fetchAnnouncements(apiKey: String, auth: String, select: String) = emptyList<SupabaseAnnouncementDto>()
         override suspend fun upsertAnnouncements(apiKey: String, auth: String, items: List<SupabaseAnnouncementDto>) = Response.success(Unit)
         override suspend fun deleteAnnouncement(apiKey: String, auth: String, idFilter: String) = Response.success(Unit)
         override suspend fun fetchAnnouncementComments(apiKey: String, auth: String, select: String) = emptyList<SupabaseAnnouncementCommentDto>()
         override suspend fun upsertAnnouncementComments(apiKey: String, auth: String, items: List<SupabaseAnnouncementCommentDto>) = Response.success(Unit)
+        override suspend fun fetchStudentQueryLogs(apiKey: String, auth: String, select: String) = emptyList<com.facultyconnect.ai.data.remote.dto.SupabaseStudentQueryLogDto>()
+        override suspend fun upsertStudentQueryLogs(apiKey: String, auth: String, items: List<com.facultyconnect.ai.data.remote.dto.SupabaseStudentQueryLogDto>) = Response.success(Unit)
     }
 }

@@ -43,5 +43,6 @@ interface StudyMaterialRepository {
     ): Result<StudyMaterial>
     suspend fun deleteMaterial(materialId: String): Result<Unit>
     suspend fun markDownloaded(materialId: String)
+    suspend fun downloadRemoteMaterialBytes(material: StudyMaterial): ByteArray? = null
     suspend fun ensureSeeded()
 }

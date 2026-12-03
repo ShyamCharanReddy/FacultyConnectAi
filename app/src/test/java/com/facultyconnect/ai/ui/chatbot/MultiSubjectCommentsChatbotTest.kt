@@ -156,7 +156,7 @@ class MultiSubjectCommentsChatbotTest {
             override suspend fun getChunksByCourse(courseCode: String): List<LectureChunkEntity> = emptyList()
             override suspend fun insertChunk(chunk: LectureChunkEntity) = Unit
             override suspend fun insertChunks(chunks: List<LectureChunkEntity>) = Unit
-            override suspend fun updateChunkEmbedding(chunkId: String, embedding: List<Float>) = Unit
+            override suspend fun updateChunkEmbedding(chunkId: String, embedding: List<Float>, embeddingSpace: String) = Unit
             override suspend fun deleteChunksByMaterialId(materialId: String) = Unit
             override suspend fun deleteChunksByCourse(courseCode: String) = Unit
             override suspend fun countChunks(): Int = 1
@@ -172,7 +172,8 @@ class MultiSubjectCommentsChatbotTest {
             override suspend fun insertQuestion(question: QuestionEntity) = Unit
             override suspend fun insertQuestions(questions: List<QuestionEntity>) = Unit
             override suspend fun updateQuestionStatus(questionId: String, status: QuestionStatus) = Unit
-            override suspend fun updateQuestionEmbedding(questionId: String, embedding: List<Float>) = Unit
+            override suspend fun updateQuestionEmbedding(questionId: String, embedding: List<Float>, embeddingSpace: String) = Unit
+            override suspend fun deleteQuestionById(questionId: String) = Unit
             override suspend fun countQuestions(): Int = 1
         },
         answerDao = object : AnswerDao {
@@ -183,6 +184,7 @@ class MultiSubjectCommentsChatbotTest {
             override suspend fun insertAnswer(answer: AnswerEntity) = Unit
             override suspend fun insertAnswers(answers: List<AnswerEntity>) = Unit
             override suspend fun updateAnswer(answer: AnswerEntity) = Unit
+            override suspend fun deleteAnswerById(answerId: String) = Unit
             override suspend fun countAnswers(): Int = 1
         },
         userDao = object : UserDao {
@@ -252,6 +254,7 @@ class MultiSubjectCommentsChatbotTest {
             override suspend fun getAllComments(): List<AnnouncementCommentEntity> = emptyList()
             override suspend fun insertComment(comment: AnnouncementCommentEntity) = Unit
             override suspend fun insertComments(comments: List<AnnouncementCommentEntity>) = Unit
+            override suspend fun deleteCommentById(commentId: String) = Unit
         }
     )
 
@@ -362,5 +365,6 @@ class MultiSubjectCommentsChatbotTest {
         override suspend fun login(email: String, password: String): Result<User> = Result.success(user)
         override suspend fun sendPasswordReset(email: String): Result<Unit> = Result.success(Unit)
         override suspend fun logout() = Unit
+        override suspend fun deleteAccount(): Result<Unit> = Result.success(Unit)
     }
 }

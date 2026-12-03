@@ -586,9 +586,11 @@ class DatabaseSeeder(
 
     companion object {
         const val DEMO_STUDENT_EMAIL = "student@facultyconnect.edu"
-        const val DEMO_STUDENT_PASSWORD = "Student@123"
+        val DEMO_STUDENT_PASSWORD: String
+            get() = if (BuildConfig.DEBUG) "Student@123" else ""
         const val DEMO_FACULTY_EMAIL = "sharma@facultyconnect.edu"
-        const val DEMO_FACULTY_PASSWORD = "Faculty@123"
+        val DEMO_FACULTY_PASSWORD: String
+            get() = if (BuildConfig.DEBUG) "Faculty@123" else ""
 
         private const val MIME_PPTX =
             "application/vnd.openxmlformats-officedocument.presentationml.presentation"

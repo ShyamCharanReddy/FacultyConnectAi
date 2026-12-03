@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
@@ -41,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -210,12 +214,12 @@ private fun LectureKnowledgeBar(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Lecture RAG Store",
+                    text = "Course Study Knowledge Base",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "$indexedChunksCount lecture chunks indexed",
+                    text = "$indexedChunksCount study sections indexed",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -235,7 +239,8 @@ private fun LectureKnowledgeBar(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text(" Ingest Notes")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ingest Notes")
                 }
             }
         }
@@ -355,17 +360,20 @@ private fun IngestLectureNotesDialog(
     onDismiss: () -> Unit,
     onIngest: (courseCode: String, lectureTitle: String, rawNotes: String) -> Unit
 ) {
-    var courseCode by remember { mutableStateOf(initialCourseCode) }
-    var lectureTitle by remember { mutableStateOf("") }
-    var rawNotes by remember { mutableStateOf("") }
+    var courseCode by rememberSaveable { mutableStateOf(initialCourseCode) }
+    var lectureTitle by rememberSaveable { mutableStateOf("") }
+    var rawNotes by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Ingest Lecture Notes") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "Notes are automatically chunked (500–800 chars, 100-char overlap), embedded, and persisted in Room.",
+                    text = "Notes are automatically indexed for AI answers and student study quizzes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -27,8 +27,8 @@ interface LectureChunkDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChunks(chunks: List<LectureChunkEntity>)
 
-    @Query("UPDATE lecture_chunks SET embedding = :embedding WHERE id = :chunkId")
-    suspend fun updateChunkEmbedding(chunkId: String, embedding: List<Float>)
+    @Query("UPDATE lecture_chunks SET embedding = :embedding, embeddingSpace = :embeddingSpace WHERE id = :chunkId")
+    suspend fun updateChunkEmbedding(chunkId: String, embedding: List<Float>, embeddingSpace: String)
 
     @Query("DELETE FROM lecture_chunks WHERE materialId = :materialId")
     suspend fun deleteChunksByMaterialId(materialId: String)

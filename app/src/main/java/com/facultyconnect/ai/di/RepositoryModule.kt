@@ -1,5 +1,6 @@
 package com.facultyconnect.ai.di
 
+import com.facultyconnect.ai.data.local.LocalWorkspaceCleaner
 import com.facultyconnect.ai.data.local.SeedEmbeddingSynchronizer
 import com.facultyconnect.ai.data.local.UserPreferencesManager
 import com.facultyconnect.ai.data.repository.AiRepositoryImpl
@@ -25,6 +26,7 @@ import com.facultyconnect.ai.domain.repository.SessionPreferences
 import com.facultyconnect.ai.domain.repository.StudyMaterialRepository
 import com.facultyconnect.ai.domain.repository.SubjectRepository
 import com.facultyconnect.ai.domain.repository.SupabaseSyncRepository
+import com.facultyconnect.ai.domain.repository.WorkspaceCleaner
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -112,4 +114,10 @@ abstract class RepositoryModule {
     abstract fun bindSupabaseSyncRepository(
         impl: SupabaseSyncRepositoryImpl
     ): SupabaseSyncRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindWorkspaceCleaner(
+        impl: LocalWorkspaceCleaner
+    ): WorkspaceCleaner
 }

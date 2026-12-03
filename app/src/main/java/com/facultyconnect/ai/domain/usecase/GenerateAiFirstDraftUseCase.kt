@@ -7,6 +7,7 @@ import com.facultyconnect.ai.domain.repository.AiRepository
 import com.facultyconnect.ai.domain.repository.QueryLogRepository
 import com.facultyconnect.ai.domain.repository.QuestionRepository
 import com.facultyconnect.ai.domain.repository.SeedSynchronizer
+import com.facultyconnect.ai.util.runSuspendCatching
 import java.util.UUID
 import javax.inject.Inject
 
@@ -29,23 +30,30 @@ class GenerateAiFirstDraftUseCase @Inject constructor(
         title: String,
         body: String,
         authorName: String = "Student"
-    ): Result<Question> = runCatching {
+    ): Result<Question> = runSuspendCatching {
+        val cleanCourse = courseCode.trim().uppercase()
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        require(cleanCourse.isNotBlank()) { "Course code is required." }
+        require(cleanTitle.isNotBlank()) { "Question title is required." }
+
         seedSynchronizer.ensureReady()
 
-        val queryText = listOf(title.trim(), body.trim())
+        val queryText = listOf(cleanTitle, cleanBody)
             .filter { it.isNotBlank() }
             .joinToString("\n")
-        val questionEmbedding = aiRepository.embedText(queryText, isDocument = false).vector
+        val questionEmbedResult = aiRepository.embedText(queryText, isDocument = false)
 
         val question = Question(
             id = "q-${UUID.randomUUID()}",
-            courseCode = courseCode,
-            title = title.trim(),
-            body = body.trim(),
+            courseCode = cleanCourse,
+            title = cleanTitle,
+            body = cleanBody,
             authorName = authorName.ifBlank { "Student" },
             createdAt = System.currentTimeMillis(),
             status = QuestionStatus.PENDING_REVIEW,
-            embedding = questionEmbedding
+            embedding = questionEmbedResult.vector,
+            embeddingSpace = questionEmbedResult.space
         )
 
         // Step 1: Save question immediately with PENDING_REVIEW as SSOT in Room.
@@ -54,15 +62,16 @@ class GenerateAiFirstDraftUseCase @Inject constructor(
         // Step 2: Retrieve Top-3 relevant lecture chunks using the already-computed embedding.
         val topMatches = searchLectureContextUseCase(
             queryText = queryText,
-            courseCode = courseCode,
+            courseCode = cleanCourse,
             topK = SearchLectureContextUseCase.DEFAULT_TOP_K,
-            precomputedEmbedding = questionEmbedding
+            precomputedEmbedding = questionEmbedResult.vector,
+            precomputedSpace = questionEmbedResult.space
         )
         val lectureChunks = topMatches.map { it.chunk }
 
         // Log student question submission & RAG confidence for faculty Struggle Report analytics.
         queryLogRepository.logQuery(
-            subjectCode = courseCode,
+            subjectCode = cleanCourse,
             studentName = question.authorName,
             queryText = queryText,
             matchedLectureTitle = topMatches.firstOrNull()?.chunk?.lectureTitle,
@@ -75,9 +84,15 @@ class GenerateAiFirstDraftUseCase @Inject constructor(
             questionTitle = question.title,
             questionBody = question.body,
             lectureChunks = lectureChunks
-        ).getOrThrow().text
+        ).getOrElse {
+            return@runSuspendCatching question
+        }.text.trim()
 
-        // Step 4: Save AI first-draft answer and advance status to AI_DRAFT_READY.
+        if (draftText.isBlank()) {
+            return@runSuspendCatching question
+        }
+
+        // Step 4: Save non-empty AI first-draft answer and advance status to AI_DRAFT_READY.
         val draftAnswer = Answer(
             id = "a-${UUID.randomUUID()}",
             questionId = question.id,

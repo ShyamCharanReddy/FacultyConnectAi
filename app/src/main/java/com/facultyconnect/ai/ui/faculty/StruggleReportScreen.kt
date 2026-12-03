@@ -54,8 +54,8 @@ import com.facultyconnect.ai.ui.common.UiState
 import com.facultyconnect.ai.ui.common.formatTimestamp
 import com.facultyconnect.ai.ui.theme.DraftBadgeContainer
 import com.facultyconnect.ai.ui.theme.DraftBadgePurple
-import com.facultyconnect.ai.ui.theme.SuccessGreen
 import com.facultyconnect.ai.ui.theme.WarningAmber
+import com.facultyconnect.ai.ui.theme.successStatusColor
 import com.facultyconnect.ai.util.MaterialExportHelper
 import kotlin.math.roundToInt
 
@@ -79,7 +79,7 @@ fun StruggleReportScreen(
             val report = state.data
             LazyColumn(
                 modifier = modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
@@ -227,11 +227,14 @@ private fun ExecutiveSummaryCard(report: StruggleReport) {
                 Text(
                     text = "${report.subjectCode} Executive Summary",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = DraftBadgeContainer
+                    color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -241,13 +244,13 @@ private fun ExecutiveSummaryCard(report: StruggleReport) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = DraftBadgePurple,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = if (report.isGeneratedByRemoteAi) "Gemini Flash" else "On-Device Analytics",
                             style = MaterialTheme.typography.labelSmall,
-                            color = DraftBadgePurple,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -270,10 +273,11 @@ private fun ExecutiveSummaryCard(report: StruggleReport) {
 private fun StrugglingTopicCard(topic: StrugglingTopic) {
     var expanded by remember { mutableStateOf(false) }
 
+    val lowGreen = successStatusColor()
     val (chipBg, chipFg) = when (topic.severity) {
-        StruggleSeverity.HIGH -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
-        StruggleSeverity.MEDIUM -> MaterialTheme.colorScheme.tertiaryContainer to WarningAmber
-        StruggleSeverity.LOW -> SuccessGreen.copy(alpha = 0.14f) to SuccessGreen
+        StruggleSeverity.HIGH -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        StruggleSeverity.MEDIUM -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        StruggleSeverity.LOW -> lowGreen.copy(alpha = 0.16f) to lowGreen
     }
 
     OutlinedCard(
@@ -304,15 +308,19 @@ private fun StrugglingTopicCard(topic: StrugglingTopic) {
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Row(
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val matchPct = (topic.averageConfidence * 100f).roundToInt().coerceIn(0, 100)
                     Text(
-                        text = "${topic.queryCount} queries • $matchPct% RAG match",
+                        text = "${topic.queryCount} queries • $matchPct% match",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Icon(
                         imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,

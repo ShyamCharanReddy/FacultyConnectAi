@@ -3,6 +3,8 @@ package com.facultyconnect.ai.data.local
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.facultyconnect.ai.data.local.dao.AnnouncementDao
 import com.facultyconnect.ai.data.local.dao.AnswerDao
 import com.facultyconnect.ai.data.local.dao.FolderCommentDao
@@ -36,8 +38,8 @@ import com.facultyconnect.ai.data.local.entity.UserEntity
         AnnouncementEntity::class,
         AnnouncementCommentEntity::class
     ],
-    version = 5,
-    exportSchema = false
+    version = 7,
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
@@ -53,5 +55,24 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "faculty_connect_ai.db"
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN authorId TEXT")
+                db.execSQL("ALTER TABLE questions ADD COLUMN embeddingSpace TEXT NOT NULL DEFAULT 'local-trigram-v1'")
+                db.execSQL("ALTER TABLE answers ADD COLUMN authorId TEXT")
+                db.execSQL("ALTER TABLE folder_comments ADD COLUMN authorId TEXT")
+                db.execSQL("ALTER TABLE announcement_comments ADD COLUMN authorId TEXT")
+                db.execSQL("ALTER TABLE lecture_chunks ADD COLUMN embeddingSpace TEXT NOT NULL DEFAULT 'local-trigram-v1'")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE student_query_logs ADD COLUMN authorId TEXT")
+            }
+        }
+
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_5_6, MIGRATION_6_7)
     }
 }

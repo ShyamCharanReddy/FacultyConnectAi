@@ -15,6 +15,8 @@ import com.facultyconnect.ai.domain.repository.SubjectRepository
 import com.facultyconnect.ai.domain.usecase.GenerateUnitQuizUseCase
 import com.facultyconnect.ai.ui.common.UiState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -66,6 +69,7 @@ class StudentMaterialsViewModel @Inject constructor(
     private val selectedSubjectCode = MutableStateFlow("")
     private val selectedFolder = MutableStateFlow<FolderCategory?>(null)
     private val searchQuery = MutableStateFlow("")
+    private val retryTrigger = MutableStateFlow(0)
 
     private val _quizState = MutableStateFlow(UnitQuizUiState())
     val quizState: StateFlow<UnitQuizUiState> = _quizState.asStateFlow()
@@ -77,56 +81,59 @@ class StudentMaterialsViewModel @Inject constructor(
         Triple(sub, folder, query)
     }
 
-    val uiState: StateFlow<UiState<StudentMaterialsData>> = combine(
-        subjectRepository.observeAllSubjects(),
-        studyMaterialRepository.observeAllMaterials(),
-        userPreferencesManager.quizMasteryFlow,
-        filterInputs
-    ) { dbSubjects, allMaterials, masteryMap, filters ->
-        val (activeSubject, folder, query) = filters
-        val effectiveSubject = when {
-            dbSubjects.isEmpty() -> ""
-            dbSubjects.any { it.code == activeSubject } -> activeSubject
-            else -> dbSubjects.first().code
-        }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<UiState<StudentMaterialsData>> = retryTrigger.flatMapLatest {
+        combine(
+            subjectRepository.observeAllSubjects(),
+            studyMaterialRepository.observeAllMaterials(),
+            userPreferencesManager.quizMasteryFlow,
+            filterInputs
+        ) { dbSubjects, allMaterials, masteryMap, filters ->
+            val (activeSubject, folder, query) = filters
+            val effectiveSubject = when {
+                dbSubjects.isEmpty() -> ""
+                dbSubjects.any { it.code == activeSubject } -> activeSubject
+                else -> dbSubjects.first().code
+            }
 
-        val subjectMaterials = if (effectiveSubject.isBlank()) {
-            emptyList()
-        } else {
-            allMaterials.filter { it.subjectCode == effectiveSubject }
-        }
-        val counts = FolderCategory.entries.associateWith { cat ->
-            subjectMaterials.count { it.folderCategory == cat }
-        }
-        val bestScoresForSubject = FolderCategory.entries.mapNotNull { cat ->
-            val key = UserPreferencesManager.quizMasteryKey(effectiveSubject, cat)
-            masteryMap[key]?.let { cat to it }
-        }.toMap()
+            val subjectMaterials = if (effectiveSubject.isBlank()) {
+                emptyList()
+            } else {
+                allMaterials.filter { it.subjectCode == effectiveSubject }
+            }
+            val counts = FolderCategory.entries.associateWith { cat ->
+                subjectMaterials.count { it.folderCategory == cat }
+            }
+            val bestScoresForSubject = FolderCategory.entries.mapNotNull { cat ->
+                val key = UserPreferencesManager.quizMasteryKey(effectiveSubject, cat)
+                masteryMap[key]?.let { cat to it }
+            }.toMap()
 
-        val trimmedQuery = query.trim()
-        val visible = subjectMaterials.filter { material ->
-            val matchesFolder = folder == null || material.folderCategory == folder
-            val matchesQuery = trimmedQuery.isBlank() ||
-                material.title.contains(trimmedQuery, ignoreCase = true) ||
-                material.fileName.contains(trimmedQuery, ignoreCase = true) ||
-                material.fileExtension.contains(trimmedQuery, ignoreCase = true) ||
-                material.contentBody.contains(trimmedQuery, ignoreCase = true)
-            matchesFolder && matchesQuery
-        }
+            val trimmedQuery = query.trim()
+            val visible = subjectMaterials.filter { material ->
+                val matchesFolder = folder == null || material.folderCategory == folder
+                val matchesQuery = trimmedQuery.isBlank() ||
+                    material.title.contains(trimmedQuery, ignoreCase = true) ||
+                    material.fileName.contains(trimmedQuery, ignoreCase = true) ||
+                    material.fileExtension.contains(trimmedQuery, ignoreCase = true) ||
+                    material.contentBody.contains(trimmedQuery, ignoreCase = true)
+                matchesFolder && matchesQuery
+            }
 
-        UiState.Success(
-            StudentMaterialsData(
-                subjects = dbSubjects,
-                selectedSubjectCode = effectiveSubject,
-                selectedFolder = folder,
-                searchQuery = query,
-                folderCounts = counts,
-                visibleMaterials = visible,
-                bestQuizScores = bestScoresForSubject
-            )
-        ) as UiState<StudentMaterialsData>
-    }.catch { error ->
-        emit(UiState.Error(error.message ?: "Failed to load study materials"))
+            UiState.Success(
+                StudentMaterialsData(
+                    subjects = dbSubjects,
+                    selectedSubjectCode = effectiveSubject,
+                    selectedFolder = folder,
+                    searchQuery = query,
+                    folderCounts = counts,
+                    visibleMaterials = visible,
+                    bestQuizScores = bestScoresForSubject
+                )
+            ) as UiState<StudentMaterialsData>
+        }.catch { error ->
+            emit(UiState.Error(error.message ?: "Failed to load study materials"))
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -134,8 +141,18 @@ class StudentMaterialsViewModel @Inject constructor(
     )
 
     init {
+        ensureSeedSafe()
+    }
+
+    private fun ensureSeedSafe() {
         viewModelScope.launch {
-            seedSynchronizer.ensureReady()
+            try {
+                seedSynchronizer.ensureReady()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI active offline.
+            }
         }
     }
 
@@ -158,10 +175,12 @@ class StudentMaterialsViewModel @Inject constructor(
         }
     }
 
+    suspend fun fetchRemoteMaterialBytes(material: StudyMaterial): ByteArray? =
+        studyMaterialRepository.downloadRemoteMaterialBytes(material)
+
     fun retry() {
-        viewModelScope.launch {
-            seedSynchronizer.ensureReady()
-        }
+        ensureSeedSafe()
+        retryTrigger.value++
     }
 
     fun applyCitedNavigation(

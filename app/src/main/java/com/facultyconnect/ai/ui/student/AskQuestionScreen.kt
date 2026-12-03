@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -92,7 +94,7 @@ fun AskQuestionScreen(
     }
 
     when (val state = uiState) {
-        is UiState.Loading -> LoadingStateView(message = "Preparing course vector store...")
+        is UiState.Loading -> LoadingStateView(message = "Loading course materials & Q&A...")
         is UiState.Error -> ErrorStateView(
             message = state.message,
             onRetry = if (state.retryable) viewModel::retry else null
@@ -243,12 +245,12 @@ private fun CourseContextHeaderCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 val modeLabel = if (isApiKeyConfigured) {
-                    "Gemini Flash + text-embedding-004 active"
+                    "Live AI tutoring active"
                 } else {
-                    "On-device offline vector mode (add GEMINI_API_KEY for live Gemini)"
+                    "Offline mode — connect & sign in for live AI responses"
                 }
                 Text(
-                    text = "$indexedChunksCount lecture chunks indexed • $modeLabel",
+                    text = "$indexedChunksCount study sections ready • $modeLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -479,6 +481,8 @@ private fun DuplicatePreviewBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -517,10 +521,17 @@ private fun DuplicatePreviewBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         answer.citedSources.forEach { source ->
-                            AssistChip(
-                                onClick = {},
-                                label = { Text(source) }
-                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = source,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
